@@ -1,0 +1,13 @@
+{
+  "enabled": false,
+  "protocol": "http",
+  "host": "uk-proxy.example.com",
+  "port": 8080,
+  "username": "YOUR_PROXY_USERNAME",
+  "password": "YOUR_PROXY_PASSWORD",
+  "rotate_url": "https://api.example.com/rotate?token=YOUR_ROTATE_TOKEN",
+  "rotate_method": "GET",
+  "rotate_timeout": 20,
+  "rotate_settle_seconds": 3.0,
+  "session_template": ""
+}

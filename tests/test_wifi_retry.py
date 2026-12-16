@@ -488,6 +488,8 @@ def test_demo_launcher_website_command_has_no_current_wifi_and_uses_15s():
     launcher = object.__new__(DemoLauncher)
     launcher.auto_wifi_switch = SimpleNamespace(get=lambda: True)
     launcher.wifi_interval = SimpleNamespace(get=lambda: '15')
+    launcher.ip_mode = SimpleNamespace(get=lambda: 'wifi')
+    launcher.proxy_bridge = None
     cmd = launcher.website_command()
     assert '--retry-search' in cmd
     assert '--current-wifi' not in cmd

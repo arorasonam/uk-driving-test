@@ -15,6 +15,8 @@ from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 from urllib.parse import urlsplit
 
+from testflow.proxy import LocalProxyBridge, load_proxy_config
+
 ROOT = Path(__file__).resolve().parent
 
 
@@ -41,6 +43,7 @@ class DemoLauncher:
         self.window = window
         self.process = None
         self.demo_data = None
+        self.proxy_bridge = None
         self.website_preparing = False
         self.wait_event = None
         self.messages = queue.Queue()
@@ -76,7 +79,7 @@ class DemoLauncher:
         self.auto_wifi_switch = tk.BooleanVar(value=True)
         self.auto_wifi_check = ttk.Checkbutton(
             self.auto_wifi_frame,
-            text='Auto-switch sheet Wi-Fi every',
+            text='Auto-switch IP every',
             variable=self.auto_wifi_switch,
             command=self.update_wifi_entry,
         )
@@ -91,7 +94,17 @@ class DemoLauncher:
             width=4,
         )
         self.wifi_interval_spin.pack(side='left', padx=(6, 6))
-        ttk.Label(self.auto_wifi_frame, text='seconds when no dates are available (macOS)').pack(side='left')
+        ttk.Label(self.auto_wifi_frame, text='seconds when no dates are available').pack(side='left')
+
+        self.ip_source_frame = ttk.Frame(frame)
+        self.ip_mode = tk.StringVar(value=self._default_ip_mode())
+        self.ip_mode_options = []
+        for label, value in [('Wi-Fi (Google Sheet, macOS)', 'wifi'),
+                             ('UK 4G/5G Proxy (config/proxy.json)', 'proxy')]:
+            opt = ttk.Radiobutton(self.ip_source_frame, text=label, variable=self.ip_mode, value=value,
+                                  command=self.update_wifi_entry)
+            opt.pack(side='left', padx=(0, 14))
+            self.ip_mode_options.append(opt)
 
         self.controls = ttk.Frame(frame)
         self.controls.pack(fill='x')
@@ -115,6 +128,22 @@ class DemoLauncher:
         self.output.see('end')
         self.output.configure(state='disabled')
 
+    @staticmethod
+    def _default_ip_mode():
+        proxy_path = ROOT / 'config' / 'proxy.json'
+        if proxy_path.is_file():
+            try:
+                if load_proxy_config(proxy_path).enabled:
+                    return 'proxy'
+            except RuntimeError:
+                pass
+        return 'wifi'
+
+    def stop_proxy_bridge(self):
+        if self.proxy_bridge is not None:
+            self.proxy_bridge.stop()
+            self.proxy_bridge = None
+
     def set_mode_options(self, state):
         for option in self.mode_options:
             option.configure(state=state)
@@ -124,20 +153,26 @@ class DemoLauncher:
         mode = self.mode.get()
         if mode == 'local-reconnect':
             self.auto_wifi_frame.pack_forget()
+            self.ip_source_frame.pack_forget()
             if not self.wifi_frame.winfo_manager():
                 self.wifi_frame.pack(fill='x', pady=(0, 12), before=self.controls)
             self.wifi_entry.configure(state='normal' if (state == 'normal' and sys.platform == 'darwin') else 'disabled')
         elif mode == 'website':
             self.wifi_frame.pack_forget()
             if not self.auto_wifi_frame.winfo_manager():
-                self.auto_wifi_frame.pack(fill='x', pady=(0, 12), before=self.controls)
-            check_enabled = state == 'normal' and sys.platform == 'darwin'
+                self.auto_wifi_frame.pack(fill='x', pady=(0, 6), before=self.controls)
+            if not self.ip_source_frame.winfo_manager():
+                self.ip_source_frame.pack(fill='x', pady=(0, 12), before=self.controls)
+            check_enabled = state == 'normal'
             self.auto_wifi_check.configure(state='normal' if check_enabled else 'disabled')
             interval_enabled = check_enabled and self.auto_wifi_switch.get()
             self.wifi_interval_spin.configure(state='normal' if interval_enabled else 'disabled')
+            for opt in self.ip_mode_options:
+                opt.configure(state='normal' if interval_enabled else 'disabled')
         else:
             self.wifi_frame.pack_forget()
             self.auto_wifi_frame.pack_forget()
+            self.ip_source_frame.pack_forget()
 
     def website_command(self):
         command = [sys.executable, '-u', str(ROOT / 'run.py'), '--mode', 'website', '--input-source', 'google',
@@ -150,7 +185,10 @@ class DemoLauncher:
                     interval = 5.0
             except ValueError:
                 interval = 15.0
-            command += ['--wifi-switch-interval', f'{interval:g}']
+            ip_mode = self.ip_mode.get()
+            command += ['--ip-mode', ip_mode, '--wifi-switch-interval', f'{interval:g}']
+            if ip_mode == 'proxy' and self.proxy_bridge is not None:
+                command += ['--proxy-control-url', self.proxy_bridge.control_url]
         else:
             command.append('--no-wifi-switch')
         return command
@@ -172,7 +210,23 @@ class DemoLauncher:
             if sys.platform != 'darwin':
                 messagebox.showerror('Mac required', 'This debug Chrome setup is available on macOS only.')
                 return
+            proxy_url = None
+            if self.auto_wifi_switch.get() and self.ip_mode.get() == 'proxy':
+                proxy_path = ROOT / 'config' / 'proxy.json'
+                if not proxy_path.is_file():
+                    messagebox.showerror('Proxy config missing', f'Create {proxy_path.name} from config/proxy.example.json before starting proxy mode.')
+                    return
+                try:
+                    config = load_proxy_config(proxy_path)
+                    self.stop_proxy_bridge()
+                    self.proxy_bridge = LocalProxyBridge(config).start()
+                    proxy_url = self.proxy_bridge.proxy_url
+                except (RuntimeError, OSError) as error:
+                    self.stop_proxy_bridge()
+                    messagebox.showerror('Proxy error', str(error))
+                    return
             if not messagebox.askyesno('Start website mode', 'Are you the learner in the first Pending row, and do you authorise accepting the learner declaration for your own booking? Complete all security checks yourself.'):
+                self.stop_proxy_bridge()
                 return
             self.website_preparing = True
             self.wait_event = threading.Event()
@@ -181,17 +235,24 @@ class DemoLauncher:
             self.stop_button.configure(state='normal')
             self.status.set('Opening debug Chrome…')
             self.write('\nOpening Chrome with the existing debug profile.\n')
-            threading.Thread(target=self.open_debug_chrome, args=(self.wait_event,), daemon=True).start()
+            if proxy_url:
+                self.write(f'Routing Chrome through local UK proxy bridge {proxy_url}.\n')
+            threading.Thread(target=self.open_debug_chrome, args=(self.wait_event, proxy_url), daemon=True).start()
             return
         self.launch_process(command)
 
-    def open_debug_chrome(self, cancel):
+    def open_debug_chrome(self, cancel, proxy_url=None):
         try:
             profile = str(Path.home() / 'dvsa-chrome-debug')
-            result = subprocess.run(['/usr/bin/open', '-na', 'Google Chrome', '--args',
-                                     '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=9222',
-                                     f'--user-data-dir={profile}', 'https://driverpracticaltest.dvsa.gov.uk/application'],
-                                    capture_output=True, text=True, timeout=15)
+            chrome_args = [
+                '/usr/bin/open', '-na', 'Google Chrome', '--args',
+                '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=9222',
+                f'--user-data-dir={profile}',
+            ]
+            if proxy_url:
+                chrome_args += [f'--proxy-server={proxy_url}', '--proxy-bypass-list=localhost;127.0.0.1']
+            chrome_args.append('https://driverpracticaltest.dvsa.gov.uk/application')
+            result = subprocess.run(chrome_args, capture_output=True, text=True, timeout=15)
             if result.returncode:
                 raise RuntimeError('Could not open Chrome. Check that Google Chrome is installed.')
             opener = build_opener(ProxyHandler({}))
@@ -234,10 +295,14 @@ class DemoLauncher:
         self.launch_process(self.website_command())
 
     def launch_process(self, command):
+        env = os.environ.copy()
+        if self.proxy_bridge is not None:
+            env['DRIVING_TEST_PROXY_TOKEN'] = self.proxy_bridge.control_token
         try:
-            self.process = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            self.process = subprocess.Popen(command, cwd=ROOT, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                             stderr=subprocess.STDOUT, text=True, bufsize=1)
         except OSError as error:
+            self.stop_proxy_bridge()
             if self.demo_data:
                 self.demo_data.cleanup()
                 self.demo_data = None
@@ -272,14 +337,20 @@ class DemoLauncher:
                         self.status.set('Retrying with Find test centres…')
                     elif '] SWITCHING_WIFI:' in value:
                         self.status.set('Switching Wi-Fi…')
+                    elif '] SWITCHING_PROXY:' in value:
+                        self.status.set('Rotating proxy IP…')
                     elif '] WIFI_SWITCH_CONFIRMED:' in value:
                         self.status.set('Wi-Fi connected. Refreshing centre list 2…'
                                         if self.mode.get() == 'local-reconnect'
                                         else 'Wi-Fi switched. Continuing search…')
+                    elif '] PROXY_ROTATED:' in value:
+                        self.status.set('Proxy IP rotated. Continuing search…')
                     elif '] WIFI_SWITCH_UNCONFIRMED:' in value:
                         self.status.set('Check Wi-Fi in macOS and continue in Chrome.'
                                         if self.mode.get() == 'local-reconnect'
                                         else 'Wi-Fi switch unconfirmed — continuing search')
+                    elif '] PROXY_ROTATE_FAILED:' in value:
+                        self.status.set('Proxy rotation failed — continuing search')
                     elif '] WAITING_FOR_CONNECTION:' in value:
                         self.status.set('Refreshing the centre results…')
                     elif '] RESUMING:' in value and self.mode.get() == 'local-reconnect':
@@ -302,6 +373,7 @@ class DemoLauncher:
                 elif kind == 'debug_error':
                     if self.website_preparing and value[0] is self.wait_event:
                         self.website_preparing = False
+                        self.stop_proxy_bridge()
                         self.write(value[1] + '\n')
                         self.status.set('Could not prepare Chrome')
                         self.start_button.configure(state='normal')
@@ -309,6 +381,7 @@ class DemoLauncher:
                         self.stop_button.configure(state='disabled')
                         self.set_mode_options('normal')
                 elif kind == 'finished':
+                    self.stop_proxy_bridge()
                     if self.demo_data:
                         self.demo_data.cleanup()
                         self.demo_data = None
@@ -325,6 +398,7 @@ class DemoLauncher:
         if self.website_preparing:
             self.wait_event.set()
             self.website_preparing = False
+            self.stop_proxy_bridge()
             self.continue_button.configure(state='disabled')
             self.start_button.configure(state='normal')
             self.stop_button.configure(state='disabled')
@@ -333,6 +407,7 @@ class DemoLauncher:
             return
         process = self.process
         if not process or process.poll() is not None:
+            self.stop_proxy_bridge()
             return
         self.status.set('Stopping…')
         self.continue_button.configure(state='disabled')

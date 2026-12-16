@@ -2,6 +2,7 @@ import argparse
 from contextlib import ExitStack
 from datetime import date, datetime, timezone
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -18,6 +19,7 @@ from .store import BusyLicence, Store
 from .sources import download_sheet
 from .sheets import Sheets
 from .queue import StatusQueue, LocalTable, centre_records, run_queue, safe_error
+from .proxy import LocalProxyBridge, ProxyRotator, load_proxy_config
 from .telegram import load_notifier
 from .timing import NavigationTimer
 from .wifi import (
@@ -85,7 +87,13 @@ def parser():
     p.add_argument('--wifi-workbook', type=Path, help='Local .xlsx workbook containing a Wi-Fi Networks sheet.')
     p.add_argument('--current-wifi', help='Current macOS Wi-Fi network name (optional if macOS reports it).')
     p.add_argument('--no-wifi-switch', action='store_true',
-                   help='Disable automatic periodic Wi-Fi switching during search retries.')
+                   help='Disable automatic periodic IP switching during search retries.')
+    p.add_argument('--ip-mode', choices=['auto', 'wifi', 'proxy', 'none'], default='auto',
+                   help='IP rotation mode on search retries: auto, wifi, proxy, or none (default: auto).')
+    p.add_argument('--proxy-config', type=Path,
+                   help='Path to UK proxy JSON config (defaults to config/proxy.json when enabled).')
+    p.add_argument('--proxy-control-url',
+                   help='Internal loopback control endpoint for an already-running local proxy bridge.')
     return p
 
 
@@ -227,6 +235,48 @@ def build_wifi_switcher(args):
             raise InputError(str(error)) from None
         print(f'Wi-Fi auto-switch disabled: {error}', flush=True)
         return None
+
+
+def build_ip_rotator(args, stack=None):
+    ip_mode = getattr(args, 'ip_mode', 'auto')
+    if ip_mode == 'none' or args.no_wifi_switch or args.demo or args.demo_show_more:
+        return None, None
+    if not resolve_retry_enabled(args):
+        return None, None
+    proxy_control_url = getattr(args, 'proxy_control_url', None)
+    if proxy_control_url:
+        validate_connect_url(proxy_control_url.rsplit('/', 1)[0] if proxy_control_url.endswith('/rotate') else proxy_control_url)
+        token = os.environ.get('DRIVING_TEST_PROXY_TOKEN', '')
+        return ProxyRotator(control_url=proxy_control_url, control_token=token), None
+
+    proxy_arg = getattr(args, 'proxy_config', None)
+    default_proxy_path = ROOT / 'config' / 'proxy.json'
+    proxy_path = proxy_arg or default_proxy_path
+    use_proxy = ip_mode == 'proxy' or proxy_arg is not None
+    if not use_proxy and ip_mode == 'auto' and default_proxy_path.is_file():
+        try:
+            cfg = load_proxy_config(default_proxy_path)
+            use_proxy = cfg.enabled
+        except RuntimeError as error:
+            print(f'Proxy auto-config skipped: {error}', flush=True)
+
+    if use_proxy:
+        if not proxy_path.is_file():
+            raise InputError(f'Proxy config not found: {proxy_path}')
+        try:
+            config = load_proxy_config(proxy_path)
+        except RuntimeError as error:
+            raise InputError(str(error)) from None
+        if not config.enabled and ip_mode == 'proxy' and proxy_arg is None:
+            raise InputError('Proxy mode selected, but enabled is false in config/proxy.json.')
+        if not args.connect_url:
+            bridge = LocalProxyBridge(config).start()
+            if stack is not None:
+                stack.callback(bridge.stop)
+            return ProxyRotator(bridge=bridge), bridge
+        return ProxyRotator(config=config), None
+
+    return build_wifi_switcher(args), None
 
 
 def process(browser, candidate, centres, settings, store, base_url, selectors, run_id=None, on_handover=None):
@@ -471,12 +521,14 @@ def main(argv=None):
                     raise InputError('An enabled candidate date range is in the past')
             if args.accept_learner_declaration:
                 print('Learner self-service declaration authorised for the first Pending row only. The option confirms that this is your own candidate record.', flush=True)
-        args.wifi_switcher = build_wifi_switcher(args)
+        args.wifi_switcher, proxy_bridge = build_ip_rotator(args)
         if args.mode == 'website':
-            if args.wifi_switcher is not None:
+            if isinstance(args.wifi_switcher, ProxyRotator):
+                print(f'Website mode: positive flow keeps the current proxy IP; retries Show more and Find test centres with proxy rotation every {args.wifi_switch_interval:g}s when no dates are available.', flush=True)
+            elif args.wifi_switcher is not None:
                 print(f'Website mode: positive flow keeps the current Wi-Fi; retries Show more and Find test centres with Wi-Fi switching every {args.wifi_switch_interval:g}s when no dates are available.', flush=True)
             else:
-                print('Website mode: positive flow makes no Wi-Fi changes; search retries enabled.' if resolve_retry_enabled(args)
+                print('Website mode: positive flow makes no IP changes; search retries enabled.' if resolve_retry_enabled(args)
                       else 'Website mode is unverified. No CAPTCHA bypass, IP rotation, repeated polling or payment automation.', flush=True)
         if args.demo_show_more:
             print('DEMO: four centre lists. Loading list 3 simulates one disconnect. The saved Brentwood appointment appears on list 4.', flush=True)
@@ -484,6 +536,8 @@ def main(argv=None):
             print('DEMO: fictional candidate; in-memory preferences set to Brentwood, 27 April 2027, 09:00–10:00 UK time. Input workbooks are unchanged.', flush=True)
         selectors = json.loads((ROOT / 'config' / 'selectors.json').read_text())
         with ExitStack() as stack:
+            if proxy_bridge is not None:
+                stack.callback(proxy_bridge.stop)
             if args.base_url:
                 base = args.base_url
             elif args.mode == 'local':
@@ -501,6 +555,8 @@ def main(argv=None):
                         print('Attached to existing Chrome. Later candidates require manual declaration confirmation.', flush=True)
                         return browser
                     options = {'headless': args.headless}
+                    if proxy_bridge is not None:
+                        options['proxy'] = {'server': proxy_bridge.proxy_url}
                     if args.channel != 'chromium':
                         options['channel'] = args.channel
                     browser = playwright.chromium.launch(**options)

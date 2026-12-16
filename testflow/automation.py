@@ -361,16 +361,26 @@ class Workflow:
             return False
         if now - self.last_wifi_switch < self.wifi_switch_interval:
             return False
-        self.emit('SWITCHING_WIFI', f'Switching Wi-Fi after {self.wifi_switch_interval:g}s to avoid search limits.')
+        is_proxy = getattr(self.wifi_switcher, 'is_proxy', False)
+        self.emit(
+            'SWITCHING_PROXY' if is_proxy else 'SWITCHING_WIFI',
+            f'Rotating proxy IP after {self.wifi_switch_interval:g}s to avoid search limits.'
+            if is_proxy else
+            f'Switching Wi-Fi after {self.wifi_switch_interval:g}s to avoid search limits.',
+        )
         try:
             target = self.wifi_switcher.switch() if hasattr(self.wifi_switcher, 'switch') else self.wifi_switcher()
         except (RuntimeError, OSError) as error:
             self.last_wifi_switch = time.monotonic()
-            self.emit('WIFI_SWITCH_UNCONFIRMED', str(error))
+            self.emit('PROXY_ROTATE_FAILED' if is_proxy else 'WIFI_SWITCH_UNCONFIRMED', str(error))
             return False
         self.last_wifi_switch = time.monotonic()
-        detail = f'Switched Wi-Fi to {target}.' if target else 'Wi-Fi switch confirmed.'
-        self.emit('WIFI_SWITCH_CONFIRMED', f'{detail} Continuing search.')
+        if is_proxy:
+            detail = f'Rotated to {target}.' if target else 'Proxy IP rotated.'
+            self.emit('PROXY_ROTATED', f'{detail} Continuing search.')
+        else:
+            detail = f'Switched Wi-Fi to {target}.' if target else 'Wi-Fi switch confirmed.'
+            self.emit('WIFI_SWITCH_CONFIRMED', f'{detail} Continuing search.')
         return True
 
     def wait_with_wifi_checks(self, seconds):

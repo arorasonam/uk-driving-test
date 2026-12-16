@@ -7,7 +7,7 @@ target.parent.mkdir(exist_ok=True)
 excluded={'.venv','data','results','__pycache__','.pytest_cache','dist','.git'}
 with ZipFile(target,'w',ZIP_DEFLATED) as archive:
     for path in sorted(root.rglob('*')):
-        if path.relative_to(root).as_posix() in {'config/service-account.json','config/telegram.json'}:
+        if path.relative_to(root).as_posix() in {'config/service-account.json','config/telegram.json','config/proxy.json'}:
             continue
         if not path.is_file() or path.name=='.DS_Store' or any(part in excluded for part in path.relative_to(root).parts):
             continue

@@ -1,0 +1,265 @@
+import base64
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+from pathlib import Path
+import socket
+import socketserver
+import struct
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+from testflow.automation import Workflow
+from testflow.cli import build_ip_rotator, parser
+from testflow.excel import load_candidates, load_centres
+from testflow.models import InputError
+from testflow.proxy import LocalProxyBridge, ProxyConfig, ProxyRotator, load_proxy_config
+from testflow.server import serve
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_proxy_config_validation_and_redaction(tmp_path):
+    cfg_path = tmp_path / 'proxy.json'
+    cfg_path.write_text(json.dumps({
+        'enabled': True,
+        'protocol': 'http',
+        'host': 'uk.example.com',
+        'port': 8080,
+        'username': 'u1',
+        'password': 'secret-password',
+        'rotate_url': 'https://api.example.com/reset?token=supersecret',
+        'rotate_settle_seconds': 0,
+    }), encoding='utf-8')
+    cfg = load_proxy_config(cfg_path)
+    assert cfg.port == 8080
+    assert 'secret-password' not in repr(cfg)
+    assert 'supersecret' not in repr(cfg)
+
+    bad_path = tmp_path / 'bad.json'
+    bad_path.write_text(json.dumps({'host': 'uk.example.com', 'port': 8080, 'session_template': 'nosess'}), encoding='utf-8')
+    with pytest.raises(RuntimeError):
+        load_proxy_config(bad_path)
+
+
+def test_local_proxy_bridge_http_connect_auth_and_rotate_url():
+    received_auth = []
+    rotate_hits = []
+
+    class FakeUpstreamHandler(socketserver.BaseRequestHandler):
+        def handle(self):
+            raw = self.request.recv(4096)
+            text = raw.decode('latin-1', errors='replace')
+            for line in text.split('\r\n'):
+                if line.lower().startswith('proxy-authorization:'):
+                    received_auth.append(line.split(':', 1)[1].strip())
+            self.request.sendall(b'HTTP/1.1 200 Connection Established\r\n\r\n')
+            data = self.request.recv(4096)
+            if data:
+                self.request.sendall(b'ECHO:' + data)
+
+    class RotateHandler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            return
+
+        def do_GET(self):
+            rotate_hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'ok')
+
+    upstream = socketserver.ThreadingTCPServer(('127.0.0.1', 0), FakeUpstreamHandler)
+    upstream.daemon_threads = True
+    rotate_srv = HTTPServer(('127.0.0.1', 0), RotateHandler)
+    t1 = threading.Thread(target=upstream.serve_forever, daemon=True)
+    t2 = threading.Thread(target=rotate_srv.serve_forever, daemon=True)
+    t1.start()
+    t2.start()
+
+    try:
+        cfg = ProxyConfig(
+            protocol='http',
+            host='127.0.0.1',
+            port=upstream.server_address[1],
+            username='ukuser',
+            password='ukpass',
+            rotate_url=f'http://127.0.0.1:{rotate_srv.server_address[1]}/reset?token=secret_tok',
+            rotate_settle_seconds=0.0,
+        )
+        with LocalProxyBridge(cfg) as bridge:
+            sock = socket.create_connection(('127.0.0.1', bridge.port), timeout=5)
+            sock.sendall(b'CONNECT driverpracticaltest.dvsa.gov.uk:443 HTTP/1.1\r\nHost: driverpracticaltest.dvsa.gov.uk:443\r\n\r\n')
+            resp = sock.recv(4096)
+            assert b'200 Connection Established' in resp
+            sock.sendall(b'PING')
+            assert sock.recv(4096) == b'ECHO:PING'
+            sock.close()
+
+            rotator = ProxyRotator(control_url=bridge.control_url, control_token=bridge.control_token)
+            label = rotator.switch()
+            assert 'secret_tok' not in label
+            assert f'127.0.0.1:{rotate_srv.server_address[1]}' in label
+            assert rotate_hits == ['/reset?token=secret_tok']
+
+        expected = 'Basic ' + base64.b64encode(b'ukuser:ukpass').decode('ascii')
+        assert received_auth == [expected]
+    finally:
+        upstream.shutdown()
+        upstream.server_close()
+        rotate_srv.shutdown()
+        rotate_srv.server_close()
+
+
+def test_local_proxy_bridge_socks5_session_rotation():
+    seen_users = []
+
+    class FakeSocks5Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            ver, nmethods = self.request.recv(2)
+            methods = self.request.recv(nmethods)
+            assert ver == 5 and 2 in methods
+            self.request.sendall(b'\x05\x02')
+            auth_ver = self.request.recv(1)[0]
+            ulen = self.request.recv(1)[0]
+            user = self.request.recv(ulen).decode('utf-8')
+            plen = self.request.recv(1)[0]
+            pwd = self.request.recv(plen).decode('utf-8')
+            assert auth_ver == 1 and pwd == 'p123'
+            seen_users.append(user)
+            self.request.sendall(b'\x01\x00')
+            head = self.request.recv(4)
+            assert head[1] == 1 and head[3] == 3
+            hlen = self.request.recv(1)[0]
+            _ = self.request.recv(hlen + 2)
+            self.request.sendall(b'\x05\x00\x00\x01\x7f\x00\x00\x01\x01\xbb')
+            payload = self.request.recv(4096)
+            if payload:
+                self.request.sendall(b'S5:' + payload)
+
+    upstream = socketserver.ThreadingTCPServer(('127.0.0.1', 0), FakeSocks5Handler)
+    upstream.daemon_threads = True
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    try:
+        cfg = ProxyConfig(
+            protocol='socks5',
+            host='127.0.0.1',
+            port=upstream.server_address[1],
+            password='p123',
+            session_template='gb-sess-{session}',
+            rotate_settle_seconds=0.0,
+        )
+        with LocalProxyBridge(cfg) as bridge:
+            for expected_user in ('gb-sess-1', 'gb-sess-2'):
+                sock = socket.create_connection(('127.0.0.1', bridge.port), timeout=5)
+                sock.sendall(b'CONNECT driverpracticaltest.dvsa.gov.uk:443 HTTP/1.1\r\nHost: driverpracticaltest.dvsa.gov.uk:443\r\n\r\n')
+                assert b'200 Connection Established' in sock.recv(4096)
+                sock.sendall(b'HI')
+                assert sock.recv(4096) == b'S5:HI'
+                sock.close()
+                if expected_user == 'gb-sess-1':
+                    label = ProxyRotator(bridge=bridge).switch()
+                    assert 'session #2' in label
+        assert seen_users == ['gb-sess-1', 'gb-sess-2']
+    finally:
+        upstream.shutdown()
+        upstream.server_close()
+
+
+def test_workflow_emits_proxy_events_on_retry_and_skips_on_positive_flow(monkeypatch):
+    from playwright.sync_api import sync_playwright
+    from testflow.cli import restrict_network
+
+    centres = load_centres(ROOT / 'input/Driving_Test_Centres.xlsx')
+    candidate = load_candidates(ROOT / 'input/Driving_Test_Candidates.xlsx', centres, demo=True)[0]
+    selectors = json.loads((ROOT / 'config/selectors.json').read_text())
+
+    rotations = []
+
+    class FakeRotator:
+        is_proxy = True
+
+        def switch(self):
+            rotations.append(1)
+            return f'UK proxy (session #{len(rotations) + 1})'
+
+    with serve() as url, sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        try:
+            # Positive flow: zero proxy rotations.
+            ctx = browser.new_context(timezone_id='Europe/London', service_workers='block')
+            restrict_network(ctx, url, 'local')
+            page = ctx.new_page()
+            events = []
+            wf = Workflow(
+                page, candidate, centres, selectors,
+                lambda s, m: events.append((s, m)),
+                stop_at='candidate',
+                retry_on_no_match=True,
+                wifi_switcher=FakeRotator(),
+                wifi_switch_interval=0.01,
+            )
+            res = wf.run(url)
+            assert res['status'] == 'CANDIDATE_DETAILS_COMPLETE'
+            assert rotations == []
+            assert not any(s == 'SWITCHING_PROXY' for s, _ in events)
+            ctx.close()
+
+            # Retry path: triggers SWITCHING_PROXY / PROXY_ROTATED.
+            ctx2 = browser.new_context(timezone_id='Europe/London', service_workers='block')
+            page2 = ctx2.new_page()
+            events2 = []
+            fake_now = [10.0]
+            monkeypatch.setattr('testflow.automation.time.monotonic', lambda: fake_now[0])
+            wf2 = Workflow(
+                page2, candidate, centres, selectors,
+                lambda s, m: events2.append((s, m)),
+                stop_at='candidate',
+                retry_on_no_match=True,
+                wifi_switcher=FakeRotator(),
+                wifi_switch_interval=15.0,
+            )
+            wf2.in_retry_loop = True
+            wf2.last_wifi_switch = 10.0
+            fake_now[0] = 26.0
+            assert wf2.maybe_switch_wifi() is True
+            assert len(rotations) == 1
+            assert [s for s, _ in events2] == ['SWITCHING_PROXY', 'PROXY_ROTATED']
+            ctx2.close()
+        finally:
+            browser.close()
+
+
+def test_cli_and_launcher_proxy_options(tmp_path, monkeypatch):
+    cfg_path = tmp_path / 'proxy.json'
+    cfg_path.write_text(json.dumps({
+        'enabled': True,
+        'protocol': 'http',
+        'host': '127.0.0.1',
+        'port': 9999,
+        'rotate_url': 'https://api.example.com/reset?token=t',
+    }), encoding='utf-8')
+
+    args = parser().parse_args(['--mode', 'website', '--ip-mode', 'proxy', '--proxy-config', str(cfg_path)])
+    rotator, bridge = build_ip_rotator(args)
+    try:
+        assert isinstance(rotator, ProxyRotator)
+        assert bridge is not None
+        assert bridge.proxy_url.startswith('http://127.0.0.1:')
+    finally:
+        if bridge:
+            bridge.stop()
+
+    missing_args = parser().parse_args(['--mode', 'website', '--ip-mode', 'proxy', '--proxy-config', str(tmp_path / 'missing.json')])
+    with pytest.raises(InputError):
+        build_ip_rotator(missing_args)
+
+    from demo_launcher import DemoLauncher
+    launcher = object.__new__(DemoLauncher)
+    launcher.auto_wifi_switch = SimpleNamespace(get=lambda: True)
+    launcher.wifi_interval = SimpleNamespace(get=lambda: '20')
+    launcher.ip_mode = SimpleNamespace(get=lambda: 'proxy')
+    launcher.proxy_bridge = SimpleNamespace(control_url='http://127.0.0.1:50001/rotate')
+    cmd = launcher.website_command()
+    assert '--ip-mode' in cmd and cmd[cmd.index('--ip-mode') + 1] == 'proxy'
+    assert '--proxy-control-url' in cmd and cmd[cmd.index('--proxy-control-url') + 1] == 'http://127.0.0.1:50001/rotate'
