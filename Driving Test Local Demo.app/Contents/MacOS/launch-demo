@@ -1,0 +1,27 @@
+#!/bin/bash
+config_dir="$HOME/Library/Application Support/Driving Test Local Demo"
+config_file="$config_dir/project-path"
+default_dir="$HOME/Documents/ChatGPT/UK Driving Test Bot/excel-driving-test-automation"
+app_dir=""
+if [ -f "$config_file" ]; then
+  IFS= read -r app_dir < "$config_file"
+fi
+if [ ! -f "$app_dir/demo_launcher.py" ] || [ ! -x "$app_dir/.venv/bin/python" ]; then
+  app_dir="$default_dir"
+fi
+if [ ! -f "$app_dir/demo_launcher.py" ] || [ ! -x "$app_dir/.venv/bin/python" ]; then
+  app_dir=$(/usr/bin/osascript -e 'POSIX path of (choose folder with prompt "Select the excel-driving-test-automation project folder")') || exit 0
+fi
+python_path="$app_dir/.venv/bin/python"
+if [ ! -x "$python_path" ] || [ ! -f "$app_dir/demo_launcher.py" ]; then
+  /usr/bin/osascript -e 'display alert "Cannot start local demo" message "The selected folder must contain demo_launcher.py and a configured .venv environment." as critical'
+  exit 1
+fi
+mkdir -p "$config_dir" && printf '%s\n' "$app_dir" > "$config_file"
+cd "$app_dir" || exit 1
+"$python_path" "$app_dir/demo_launcher.py"
+status=$?
+if [ "$status" -ne 0 ]; then
+  /usr/bin/osascript -e 'display alert "Local demo could not start" message "Check that the project environment has Python with Tkinter installed and that this app has access to the project folder." as critical'
+fi
+exit "$status"

@@ -1,0 +1,243 @@
+:root {
+  --demo-ink: #0b0c0c;
+  --demo-blue: #1d70b8;
+  --demo-yellow: #ffdd00;
+  --demo-border: #b1b4b6;
+}
+
+body {
+  padding-top: 92px !important;
+}
+
+.demo-flow-bar {
+  position: fixed;
+  inset: 0 0 auto 0;
+  z-index: 100000;
+  min-height: 70px;
+  box-sizing: border-box;
+  padding: 10px 20px;
+  color: var(--demo-ink);
+  background: var(--demo-yellow);
+  border-bottom: 4px solid var(--demo-ink);
+  font:
+    16px/1.25 Arial,
+    sans-serif;
+}
+
+.demo-flow-inner {
+  max-width: 1020px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.demo-flow-title {
+  flex: 1;
+}
+
+.demo-flow-title strong,
+.demo-flow-title span {
+  display: block;
+}
+
+.demo-flow-title span {
+  margin-top: 2px;
+  font-size: 14px;
+}
+
+.demo-flow-bar button,
+.demo-flow-bar select,
+.demo-action {
+  min-height: 38px;
+  box-sizing: border-box;
+  border: 2px solid var(--demo-ink);
+  border-radius: 0;
+  padding: 7px 12px;
+  color: var(--demo-ink);
+  background: #fff;
+  font:
+    bold 15px/1 Arial,
+    sans-serif;
+  cursor: pointer;
+}
+
+.demo-flow-bar button:hover,
+.demo-flow-bar select:hover,
+.demo-action:hover {
+  background: #f3f2f1;
+}
+
+#fixture-wifi-pause {
+  width: min(420px, calc(100% - 48px));
+  box-sizing: border-box;
+  border: 4px solid var(--demo-blue);
+  padding: 24px;
+  background: #fff;
+  color: var(--demo-ink);
+  font: 16px/1.5 Arial, sans-serif;
+}
+
+#fixture-wifi-pause:not([open]),
+#fixture-wifi-pause [hidden] {
+  display: none;
+}
+
+#fixture-wifi-pause::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+#fixture-wifi-pause h2 {
+  margin: 0 0 8px;
+  font-size: 24px;
+}
+
+#fixture-wifi-pause .demo-action {
+  margin-top: 12px;
+}
+
+.demo-payment-warning,
+.demo-message {
+  max-width: 960px;
+  box-sizing: border-box;
+  margin: 18px auto;
+  padding: 16px;
+  border: 4px solid #d4351c;
+  background: #fff;
+  color: var(--demo-ink);
+  font:
+    17px/1.4 Arial,
+    sans-serif;
+}
+
+.demo-message {
+  border-color: var(--demo-blue);
+}
+
+.demo-page {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 28px 20px 60px;
+  color: var(--demo-ink);
+  font:
+    19px/1.5 Arial,
+    sans-serif;
+}
+
+.demo-page h1 {
+  margin: 0 0 24px;
+  font-size: 42px;
+  line-height: 1.1;
+}
+
+.demo-summary {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 24px 0 32px;
+}
+
+.demo-summary th,
+.demo-summary td {
+  padding: 12px 8px;
+  border-bottom: 1px solid var(--demo-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.demo-summary th {
+  width: 34%;
+}
+
+.demo-action {
+  display: inline-block;
+  min-height: auto;
+  padding: 12px 18px;
+  color: #fff;
+  background: #00703c;
+  border-color: #00703c;
+  text-decoration: none;
+}
+
+.demo-action:hover {
+  color: #fff;
+  background: #005a30;
+}
+
+.demo-secondary {
+  margin-left: 12px;
+  color: var(--demo-blue);
+}
+
+#test-choice-calendar {
+  width: 9.5em;
+  letter-spacing: 0.04em;
+}
+
+#ui-datepicker-div {
+  z-index: 100001 !important;
+  font-size: 18px;
+  padding: 10px !important;
+  border: 2px solid #0b0c0c !important;
+  background: #fff !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+}
+
+#ui-datepicker-div .ui-datepicker-header {
+  border: 0 !important;
+  background: #f3f2f1 !important;
+}
+
+#ui-datepicker-div .ui-datepicker-prev,
+#ui-datepicker-div .ui-datepicker-next {
+  width: auto !important;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+#ui-datepicker-div .ui-datepicker-prev span,
+#ui-datepicker-div .ui-datepicker-next span {
+  position: static !important;
+  display: block !important;
+  width: auto !important;
+  height: auto !important;
+  margin: 0 !important;
+  overflow: visible !important;
+  background: none !important;
+  text-indent: 0 !important;
+}
+
+#ui-datepicker-div .ui-state-default {
+  border: 1px solid #b1b4b6 !important;
+  background: #fff !important;
+  color: #1d70b8 !important;
+  text-align: center;
+}
+
+#ui-datepicker-div .ui-state-hover,
+#ui-datepicker-div .ui-state-active {
+  color: #0b0c0c !important;
+  background: #ffdd00 !important;
+}
+
+@media (max-width: 700px) {
+  body {
+    padding-top: 150px !important;
+  }
+  .demo-flow-inner {
+    align-items: stretch;
+    flex-wrap: wrap;
+  }
+  .demo-flow-title {
+    flex-basis: 100%;
+  }
+  .demo-flow-bar select {
+    flex: 1;
+    min-width: 0;
+  }
+  .demo-page h1 {
+    font-size: 34px;
+  }
+  .demo-summary th {
+    width: 42%;
+  }
+}

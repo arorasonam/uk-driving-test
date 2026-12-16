@@ -1,0 +1,50 @@
+{
+  "source_archive_sha256": "b9e420993bdbd43af9f0bb00f3c95cd28c75b6d78ce7bd5b432851ab8f72bc8e",
+  "source": "driving-test-flow.zip",
+  "mode": "sanitized saved-page fixtures",
+  "centres": {
+    "91": {
+      "name": "Chelmsford",
+      "captured_calendar": false
+    },
+    "121": {
+      "name": "Hornchurch (London)",
+      "captured_calendar": false
+    },
+    "482": {
+      "name": "Goodmayes (London)",
+      "captured_calendar": false
+    },
+    "1056": {
+      "name": "Erith (London)",
+      "captured_calendar": false
+    },
+    "100": {
+      "name": "Brentwood (London)",
+      "captured_calendar": true
+    },
+    "143": {
+      "name": "Wanstead (London)",
+      "captured_calendar": false
+    },
+    "98": {
+      "name": "Belvedere (London)",
+      "captured_calendar": false
+    },
+    "125": {
+      "name": "Loughton (London)",
+      "captured_calendar": false
+    },
+    "105": {
+      "name": "Chingford (London)",
+      "captured_calendar": false
+    }
+  },
+  "slots": [
+    {
+      "centre_code": "100",
+      "epoch_ms": "1808813220000",
+      "label": "Tuesday 27 April 2027 9:07am"
+    }
+  ]
+}

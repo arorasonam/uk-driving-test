@@ -1,0 +1,31 @@
+{
+  "test_type": "#test-type-car",
+  "declaration": "#candidate-declaration",
+  "licence_number": "#driving-licence",
+  "extended_no": "#extended-test-no",
+  "extended_yes": "#extended-test-yes",
+  "special_no": "#special-needs-none",
+  "special_yes": "#special-needs-add",
+  "welsh": "#welsh-examiner",
+  "licence_continue": "#driving-licence-submit",
+  "date_guidance_continue": "#choosing-date-test-centre-submit",
+  "preferred_date": "#test-choice-calendar",
+  "instructor": "#instructor-prn",
+  "search_location": "#test-centres-input",
+  "search_submit": "#test-centres-submit",
+  "centre_links": "a.test-centre-details-link",
+  "more_centres": "#fetch-more-centres",
+  "change_centre": "#change-test-centre",
+  "slots": "input[name='slotTime']",
+  "slot_continue": "#slot-chosen-submit",
+  "slot_warning_continue": "#slot-warning-continue",
+  "candidate_form": "#candidate-details-form",
+  "candidate_continue": "#details-submit",
+  "payment": "#payment-card-number",
+  "candidate_fields": {
+    "title": "#details-suffix", "first_names": "#details-first-names", "surname": "#details-surname",
+    "address_line_1": "#details-address-1", "address_line_2": "#details-address-2", "address_line_3": "#details-address-3",
+    "town": "#details-town", "county": "#details-county", "postcode": "#details-postcode",
+    "email": "#details-email", "confirm_email": "#details-confirm-email", "phone_number": "#details-contact-number"
+  }
+}

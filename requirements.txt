@@ -1,0 +1,6 @@
+playwright==1.56.0; sys_platform == 'darwin'
+playwright>=1.56,<2; sys_platform != 'darwin'
+openpyxl>=3.1,<4
+pydantic>=2.10,<3
+tzdata>=2025.1
+google-auth[requests]>=2.40,<3

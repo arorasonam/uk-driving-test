@@ -1,0 +1,12 @@
+.venv/
+data/
+results/
+__pycache__/
+.pytest_cache/
+dist/
+.DS_Store
+*.pyc
+*.zip
+service-account.json
+telegram.json
+proxy.json

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Driving test preparation</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main>
+    <header>
+      <div><p class="eyebrow">LOCAL PREPARATION DASHBOARD</p><h1>Driving test booking</h1><p class="subtle">Review one candidate, copy the needed details, then book manually on GOV.UK.</p></div>
+      <div class="actions"><button id="refresh" class="secondary">Refresh</button><a id="official-link" class="button" href="https://www.gov.uk/book-driving-test" target="_blank" rel="noopener">Open GOV.UK booking service</a></div>
+    </header>
+    <p class="notice">The official service opens in a normal browser tab. This dashboard does not automate the official site or handle payments.</p>
+    <section class="counts" aria-label="Queue status"><div><span>Pending</span><strong id="pending">–</strong></div><div><span>In progress</span><strong id="progress">–</strong></div><div><span>Completed</span><strong id="completed">–</strong></div><div><span>Failed</span><strong id="failed">–</strong></div></section>
+    <section id="setup" class="panel hidden"><h2>Prepare the candidate sheet</h2><p>Status and Error columns are required for the dashboard workflow.</p><button id="prepare">Prepare sheet</button></section>
+    <section id="problem" class="panel hidden" role="alert"></section>
+    <section id="candidate-panel" class="panel hidden">
+      <div class="panel-heading"><div><p class="eyebrow" id="row-label"></p><h2 id="candidate-name"></h2><p id="candidate-status" class="status"></p></div><button id="copy-all" class="secondary">Copy details</button></div>
+      <div id="details" class="details"></div>
+      <div class="workflow"><button id="start">Start manual booking</button><button id="complete" class="secondary hidden">Mark manually completed</button><button id="fail" class="danger hidden">Mark failed</button><button id="reset" class="secondary hidden">Return failed row to Pending</button></div>
+    </section>
+    <section id="empty" class="panel hidden"><h2>No Pending candidates</h2><p>Add a valid candidate row with Status set to Pending, then refresh.</p></section>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>
