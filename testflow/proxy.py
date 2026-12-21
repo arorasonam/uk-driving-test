@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Literal
 from urllib.error import HTTPError, URLError
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
@@ -95,9 +95,17 @@ def _redacted_url(url):
     return f'{parsed.scheme}://{parsed.netloc}' if parsed.netloc else 'rotate endpoint'
 
 
+def _ssl_context():
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
 def lookup_public_ip(proxy_url=None, timeout=10.0):
     handler = ProxyHandler({'http': proxy_url, 'https': proxy_url} if proxy_url else {})
-    opener = build_opener(handler)
+    opener = build_opener(handler, HTTPSHandler(context=_ssl_context()))
     for probe_url in ('https://api.ipify.org', 'http://api.ipify.org', 'https://ifconfig.me/ip'):
         try:
             req = Request(probe_url, headers={'User-Agent': 'curl/8.0', 'Accept': '*/*'})
@@ -137,7 +145,7 @@ def _trigger_rotate_url_with_details(config, opener=None):
     urls = list(dict.fromkeys(u for u in (config.rotate_url, *config.backup_rotate_urls) if u))
     if not urls:
         return '', ''
-    opener = opener or build_opener(ProxyHandler({}))
+    opener = opener or build_opener(ProxyHandler({}), HTTPSHandler(context=_ssl_context()))
     failures = []
     for url in urls:
         request = Request(
