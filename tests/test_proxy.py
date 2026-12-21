@@ -292,3 +292,54 @@ def test_proxy_and_wifi_switch_include_public_ip_when_enabled(monkeypatch):
     switcher = WifiSwitcher([('NetA', 'p1'), ('NetB', 'p2')], report_ip=True, chooser=lambda opts: opts[0])
     assert switcher.switch() == 'NetB (IP: 82.132.55.10)'
 
+
+def test_trigger_rotate_url_falls_back_to_backups_and_redacts_secrets(tmp_path):
+    from urllib.error import URLError
+    from testflow.proxy import trigger_rotate_url
+
+    seen = []
+
+    class FakeResponse:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class FakeOpener:
+        def open(self, request, timeout=0):
+            seen.append((request.full_url, request.headers.get('User-agent')))
+            if 'primary.example' in request.full_url:
+                raise URLError('connection timed out')
+            return FakeResponse()
+
+    cfg = ProxyConfig(
+        host='127.0.0.1',
+        port=8080,
+        rotate_url='https://primary.example/reset?proxy_key=secret1',
+        backup_rotate_urls=['https://backup.example/reset?proxy_key=secret2'],
+        rotate_settle_seconds=0.0,
+    )
+    assert 'secret2' not in repr(cfg)
+    result = trigger_rotate_url(cfg, opener=FakeOpener())
+    assert result == 'https://backup.example'
+    assert [url for url, _ in seen] == [
+        'https://primary.example/reset?proxy_key=secret1',
+        'https://backup.example/reset?proxy_key=secret2',
+    ]
+    assert all(ua == 'curl/8.0' for _, ua in seen)
+
+    class AlwaysFailOpener:
+        def open(self, request, timeout=0):
+            raise URLError('SSL handshake failed https://primary.example/?proxy_key=secret1')
+
+    with pytest.raises(RuntimeError) as exc_info:
+        trigger_rotate_url(cfg, opener=AlwaysFailOpener())
+    msg = str(exc_info.value)
+    assert 'secret1' not in msg and 'secret2' not in msg
+    assert 'https://primary.example' in msg
+    assert 'https://backup.example' in msg
+
+

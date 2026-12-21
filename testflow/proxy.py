@@ -3,6 +3,7 @@ import base64
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
+import re
 import secrets
 import select
 import socket
@@ -29,6 +30,7 @@ class ProxyConfig(BaseModel):
     username: str = ''
     password: SecretStr = Field(default=SecretStr(''), repr=False)
     rotate_url: str = Field(default='', repr=False)
+    backup_rotate_urls: list[str] = Field(default_factory=list, repr=False)
     rotate_method: Literal['GET', 'POST'] = 'GET'
     rotate_timeout: float = Field(default=20.0, gt=0, le=120)
     rotate_settle_seconds: float = Field(default=3.0, ge=0, le=30)
@@ -46,10 +48,12 @@ class ProxyConfig(BaseModel):
     def valid_rotate_url(cls, value):
         if not value:
             return ''
-        parsed = urlsplit(value)
-        if parsed.scheme not in ('http', 'https') or not parsed.hostname:
-            raise ValueError('rotate_url must be an http:// or https:// URL')
-        return value
+        return _validate_http_url(value, 'rotate_url')
+
+    @field_validator('backup_rotate_urls')
+    @classmethod
+    def valid_backup_rotate_urls(cls, values):
+        return [_validate_http_url(value, 'backup_rotate_urls') for value in values if value]
 
     @field_validator('session_template')
     @classmethod
@@ -72,6 +76,20 @@ def load_proxy_config(path):
         raise RuntimeError(f'Invalid proxy config ({path.name}): {error}') from None
 
 
+def _validate_http_url(value, field_name):
+    parsed = urlsplit(value)
+    if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+        raise ValueError(f'{field_name} must be an http:// or https:// URL')
+    return value
+
+
+def _safe_error_reason(error):
+    raw = getattr(error, 'reason', error)
+    text = str(raw).strip() or type(error).__name__
+    text = re.sub(r'\?[^\s\'"]*', '?...', text)
+    return text[:120]
+
+
 def _redacted_url(url):
     parsed = urlsplit(url)
     return f'{parsed.scheme}://{parsed.netloc}' if parsed.netloc else 'rotate endpoint'
@@ -89,22 +107,33 @@ def lookup_public_ip(proxy_url=None, timeout=5.0):
 
 
 def trigger_rotate_url(config, opener=None):
-    if not config.rotate_url:
+    urls = list(dict.fromkeys(u for u in (config.rotate_url, *config.backup_rotate_urls) if u))
+    if not urls:
         return ''
     opener = opener or build_opener(ProxyHandler({}))
-    request = Request(config.rotate_url, method=config.rotate_method)
-    try:
-        with opener.open(request, timeout=config.rotate_timeout) as response:
-            status = getattr(response, 'status', 200)
-            if not 200 <= status < 300:
-                raise RuntimeError(f'Proxy rotate URL returned HTTP {status}.')
-    except HTTPError as error:
-        raise RuntimeError(f'Proxy rotate URL returned HTTP {error.code}.') from None
-    except (URLError, TimeoutError, OSError):
-        raise RuntimeError(f'Could not reach proxy rotate URL ({_redacted_url(config.rotate_url)}).') from None
-    if config.rotate_settle_seconds > 0:
-        time.sleep(config.rotate_settle_seconds)
-    return _redacted_url(config.rotate_url)
+    failures = []
+    for url in urls:
+        request = Request(
+            url,
+            method=config.rotate_method,
+            headers={'User-Agent': 'curl/8.0', 'Accept': '*/*'},
+        )
+        try:
+            with opener.open(request, timeout=config.rotate_timeout) as response:
+                status = getattr(response, 'status', 200)
+                if not 200 <= status < 300:
+                    failures.append(f'{_redacted_url(url)}: HTTP {status}')
+                    continue
+        except HTTPError as error:
+            failures.append(f'{_redacted_url(url)}: HTTP {error.code}')
+            continue
+        except (URLError, TimeoutError, OSError) as error:
+            failures.append(f'{_redacted_url(url)}: {_safe_error_reason(error)}')
+            continue
+        if config.rotate_settle_seconds > 0:
+            time.sleep(config.rotate_settle_seconds)
+        return _redacted_url(url)
+    raise RuntimeError(f'Proxy rotate failed ({"; ".join(failures)}).') from None
 
 
 def _recv_exact(sock, size):
