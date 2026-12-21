@@ -479,7 +479,7 @@ def test_slow_cooldown_proxy_paces_requests_and_retries_cooldown(monkeypatch):
     fake_now[0] = 120.0
 
     wf._pace_proxy_search()
-    assert fake_now[0] >= 170.0
+    assert fake_now[0] >= 164.0
     assert any(s == 'PACING_PROXY' for s, _ in events)
     assert any(s == 'PROXY_COOLDOWN_WAIT' for s, _ in events)
     assert any(s == 'PROXY_ROTATED' and 'Switches worked: 1/1' in m for s, m in events)
