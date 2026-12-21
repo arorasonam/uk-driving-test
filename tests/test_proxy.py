@@ -263,3 +263,32 @@ def test_cli_and_launcher_proxy_options(tmp_path, monkeypatch):
     cmd = launcher.website_command()
     assert '--ip-mode' in cmd and cmd[cmd.index('--ip-mode') + 1] == 'proxy'
     assert '--proxy-control-url' in cmd and cmd[cmd.index('--proxy-control-url') + 1] == 'http://127.0.0.1:50001/rotate'
+
+
+def test_proxy_and_wifi_switch_include_public_ip_when_enabled(monkeypatch):
+    from testflow.wifi import WifiSwitcher
+
+    cfg = ProxyConfig(
+        protocol='http',
+        host='127.0.0.1',
+        port=9999,
+        session_template='u-{session}',
+        rotate_settle_seconds=0.0,
+    )
+    bridge = LocalProxyBridge(cfg, ip_lookup=lambda proxy_url: '185.10.20.30')
+    bridge._server = SimpleNamespace(server_address=('127.0.0.1', 55555))
+    label = bridge.rotate()
+    assert 'IP: 185.10.20.30' in label
+
+    monkeypatch.setattr('testflow.wifi.sys.platform', 'darwin')
+    monkeypatch.setattr('testflow.wifi.wifi_device', lambda: 'en0')
+    monkeypatch.setattr('testflow.wifi.wait_for_ipv4', lambda device, timeout=15.0: '192.168.1.5')
+    connected = ['NetA']
+    monkeypatch.setattr(
+        'testflow.wifi.networksetup',
+        lambda *a, **kw: f'Current Wi-Fi Network: {connected[0]}' if a[0] == '-getairportnetwork' else connected.__setitem__(0, a[2]),
+    )
+    monkeypatch.setattr(WifiSwitcher, '_lookup_public_ip', staticmethod(lambda: '82.132.55.10'))
+    switcher = WifiSwitcher([('NetA', 'p1'), ('NetB', 'p2')], report_ip=True, chooser=lambda opts: opts[0])
+    assert switcher.switch() == 'NetB (IP: 82.132.55.10)'
+

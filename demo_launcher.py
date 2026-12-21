@@ -243,6 +243,10 @@ class DemoLauncher:
 
     def open_debug_chrome(self, cancel, proxy_url=None):
         try:
+            if proxy_url and self.proxy_bridge is not None:
+                initial_ip = self.proxy_bridge.current_public_ip()
+                if initial_ip and not cancel.is_set():
+                    self.messages.put(('line', f'Initial proxy IP: {initial_ip}\n'))
             profile = str(Path.home() / 'dvsa-chrome-debug')
             chrome_args = [
                 '/usr/bin/open', '-na', 'Google Chrome', '--args',

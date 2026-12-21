@@ -77,6 +77,17 @@ def _redacted_url(url):
     return f'{parsed.scheme}://{parsed.netloc}' if parsed.netloc else 'rotate endpoint'
 
 
+def lookup_public_ip(proxy_url=None, timeout=5.0):
+    try:
+        handler = ProxyHandler({'http': proxy_url, 'https': proxy_url} if proxy_url else {})
+        opener = build_opener(handler)
+        with opener.open('https://api.ipify.org', timeout=timeout) as response:
+            ip = response.read(64).decode('utf-8', errors='ignore').strip()
+            return ip if ip and len(ip) <= 45 and ' ' not in ip else ''
+    except Exception:
+        return ''
+
+
 def trigger_rotate_url(config, opener=None):
     if not config.rotate_url:
         return ''
@@ -194,9 +205,15 @@ class _ThreadingTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
 class LocalProxyBridge:
     """Loopback HTTP proxy that forwards Chrome traffic to an upstream HTTP/HTTPS/SOCKS5 proxy."""
 
-    def __init__(self, config: ProxyConfig, rotate_opener=None):
+    def __init__(self, config: ProxyConfig, rotate_opener=None, ip_lookup=None):
         self.config = config
         self.rotate_opener = rotate_opener
+        if ip_lookup is not None:
+            self.ip_lookup = ip_lookup
+        elif config.host in ('127.0.0.1', 'localhost', '::1'):
+            self.ip_lookup = None
+        else:
+            self.ip_lookup = lookup_public_ip
         self._lock = threading.Lock()
         self._session_counter = 1
         self._active_tunnels = set()
@@ -251,6 +268,11 @@ class LocalProxyBridge:
             except OSError:
                 pass
 
+    def current_public_ip(self):
+        if self.ip_lookup is None or not self.proxy_url:
+            return ''
+        return self.ip_lookup(self.proxy_url)
+
     def rotate(self):
         self.close_active_tunnels()
         details = []
@@ -264,6 +286,9 @@ class LocalProxyBridge:
             details.append(endpoint)
         if not details:
             raise RuntimeError('Proxy config has neither rotate_url nor session_template configured.')
+        ip = self.current_public_ip()
+        if ip:
+            details.append(f'IP: {ip}')
         return f'UK proxy ({", ".join(details)})'
 
     def start(self):

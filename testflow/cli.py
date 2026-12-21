@@ -229,7 +229,7 @@ def build_wifi_switcher(args):
         if matched_system:
             names = ', '.join(name for name, _ in networks)
             print(f'Wi-Fi auto-switch matched {len(networks)} sheet network(s) on this Mac: {names}', flush=True)
-        return WifiSwitcher(networks, current_network=args.current_wifi or '')
+        return WifiSwitcher(networks, current_network=args.current_wifi or '', report_ip=True)
     except RuntimeError as error:
         if explicit:
             raise InputError(str(error)) from None

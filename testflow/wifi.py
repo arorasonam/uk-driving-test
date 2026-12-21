@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from urllib.parse import urlparse
+from urllib.request import ProxyHandler, Request, build_opener
 
 NETWORKSETUP = '/usr/sbin/networksetup'
 IPCONFIG = '/usr/sbin/ipconfig'
@@ -174,7 +175,7 @@ def load_google_networks(url, credentials_path):
 class WifiSwitcher:
     """Rotates among saved Wi-Fi networks on macOS without logging credentials."""
 
-    def __init__(self, networks, current_network='', chooser=secrets.choice, device=None, ipv4_timeout=15.0):
+    def __init__(self, networks, current_network='', chooser=secrets.choice, device=None, ipv4_timeout=15.0, report_ip=False):
         if len(networks) < 2:
             raise RuntimeError('At least two Wi-Fi networks are required to switch networks automatically.')
         self.networks = list(networks)
@@ -182,6 +183,7 @@ class WifiSwitcher:
         self.chooser = chooser
         self.device = device
         self.ipv4_timeout = ipv4_timeout
+        self.report_ip = report_ip
 
     def _ordered_candidates(self, current):
         candidates = [(name, password) for name, password in self.networks if name != current]
@@ -220,6 +222,10 @@ class WifiSwitcher:
                 if self.ipv4_timeout > 0:
                     wait_for_ipv4(device, timeout=self.ipv4_timeout)
                 self.current_network = target
+                if self.report_ip:
+                    ip = self._lookup_public_ip()
+                    if ip:
+                        return f'{target} (IP: {ip})'
                 return target
             except RuntimeError as error:
                 last_error = error
@@ -227,3 +233,13 @@ class WifiSwitcher:
         if '-3924' in detail:
             detail += ' macOS rejected the join request; check saved credentials in the Wi-Fi menu.'
         raise RuntimeError(f'Wi-Fi switch failed: {detail}')
+
+    @staticmethod
+    def _lookup_public_ip():
+        try:
+            opener = build_opener(ProxyHandler({}))
+            with opener.open('https://api.ipify.org', timeout=4.0) as response:
+                ip = response.read(64).decode('utf-8', errors='ignore').strip()
+                return ip if ip and len(ip) <= 45 and ' ' not in ip else ''
+        except Exception:
+            return ''
