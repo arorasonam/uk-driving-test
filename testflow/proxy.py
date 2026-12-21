@@ -95,21 +95,48 @@ def _redacted_url(url):
     return f'{parsed.scheme}://{parsed.netloc}' if parsed.netloc else 'rotate endpoint'
 
 
-def lookup_public_ip(proxy_url=None, timeout=5.0):
+def lookup_public_ip(proxy_url=None, timeout=10.0):
+    handler = ProxyHandler({'http': proxy_url, 'https': proxy_url} if proxy_url else {})
+    opener = build_opener(handler)
+    for probe_url in ('https://api.ipify.org', 'http://api.ipify.org', 'https://ifconfig.me/ip'):
+        try:
+            req = Request(probe_url, headers={'User-Agent': 'curl/8.0', 'Accept': '*/*'})
+            with opener.open(req, timeout=timeout) as response:
+                ip = response.read(64).decode('utf-8', errors='ignore').strip()
+                if ip and len(ip) <= 45 and ' ' not in ip and '<' not in ip:
+                    return ip
+        except Exception:
+            continue
+    return ''
+
+
+def _parse_rotate_response(body):
+    text = body.decode('utf-8', errors='ignore').strip() if body else ''
+    if not text:
+        return '', ''
     try:
-        handler = ProxyHandler({'http': proxy_url, 'https': proxy_url} if proxy_url else {})
-        opener = build_opener(handler)
-        with opener.open('https://api.ipify.org', timeout=timeout) as response:
-            ip = response.read(64).decode('utf-8', errors='ignore').strip()
-            return ip if ip and len(ip) <= 45 and ' ' not in ip else ''
-    except Exception:
-        return ''
+        data = json.loads(text)
+    except ValueError:
+        return '', ''
+    if not isinstance(data, dict):
+        return '', ''
+    status = str(data.get('status', '')).strip().lower()
+    err = data.get('error')
+    if status in ('err', 'error', 'fail', 'failed') or data.get('ok') is False or data.get('success') is False or err:
+        detail = data.get('message') or err or status or 'rotate rejected'
+        detail = re.sub(r'\?[^\s\'"]*', '?...', str(detail).strip())[:120]
+        return detail, ''
+    for key in ('new_ip', 'ip', 'proxy_ip'):
+        candidate = str(data.get(key, '')).strip()
+        if candidate and len(candidate) <= 45 and ' ' not in candidate:
+            return '', candidate
+    return '', ''
 
 
-def trigger_rotate_url(config, opener=None):
+def _trigger_rotate_url_with_details(config, opener=None):
     urls = list(dict.fromkeys(u for u in (config.rotate_url, *config.backup_rotate_urls) if u))
     if not urls:
-        return ''
+        return '', ''
     opener = opener or build_opener(ProxyHandler({}))
     failures = []
     for url in urls:
@@ -124,6 +151,12 @@ def trigger_rotate_url(config, opener=None):
                 if not 200 <= status < 300:
                     failures.append(f'{_redacted_url(url)}: HTTP {status}')
                     continue
+                read_fn = getattr(response, 'read', None)
+                body = read_fn(16384) if callable(read_fn) else b''
+                error_detail, reported_ip = _parse_rotate_response(body)
+                if error_detail:
+                    failures.append(f'{_redacted_url(url)}: {error_detail}')
+                    continue
         except HTTPError as error:
             failures.append(f'{_redacted_url(url)}: HTTP {error.code}')
             continue
@@ -132,8 +165,13 @@ def trigger_rotate_url(config, opener=None):
             continue
         if config.rotate_settle_seconds > 0:
             time.sleep(config.rotate_settle_seconds)
-        return _redacted_url(url)
+        return _redacted_url(url), reported_ip
     raise RuntimeError(f'Proxy rotate failed ({"; ".join(failures)}).') from None
+
+
+def trigger_rotate_url(config, opener=None):
+    endpoint, _ = _trigger_rotate_url_with_details(config, opener=opener)
+    return endpoint
 
 
 def _recv_exact(sock, size):
@@ -245,6 +283,7 @@ class LocalProxyBridge:
             self.ip_lookup = lookup_public_ip
         self._lock = threading.Lock()
         self._session_counter = 1
+        self._last_ip = None
         self._active_tunnels = set()
         self._server = None
         self._control_server = None
@@ -303,21 +342,33 @@ class LocalProxyBridge:
         return self.ip_lookup(self.proxy_url)
 
     def rotate(self):
+        prev_ip = self._last_ip
+        if prev_ip is None and self.ip_lookup is not None:
+            prev_ip = self.current_public_ip()
         self.close_active_tunnels()
         details = []
+        reported_ip = ''
         if self.config.session_template:
             with self._lock:
                 self._session_counter += 1
                 session = self._session_counter
             details.append(f'session #{session}')
         if self.config.rotate_url:
-            endpoint = trigger_rotate_url(self.config, opener=self.rotate_opener)
+            endpoint, reported_ip = _trigger_rotate_url_with_details(self.config, opener=self.rotate_opener)
             details.append(endpoint)
         if not details:
             raise RuntimeError('Proxy config has neither rotate_url nor session_template configured.')
-        ip = self.current_public_ip()
+        ip = self.current_public_ip() or reported_ip
         if ip:
-            details.append(f'IP: {ip}')
+            self._last_ip = ip
+            if prev_ip and ip != prev_ip:
+                details.append(f'IP: {ip} (changed from {prev_ip})')
+            elif prev_ip and ip == prev_ip:
+                details.append(f'IP: {ip} (SAME IP as previous!)')
+            else:
+                details.append(f'IP: {ip}')
+        elif self.ip_lookup is not None:
+            details.append('IP: lookup failed')
         return f'UK proxy ({", ".join(details)})'
 
     def start(self):

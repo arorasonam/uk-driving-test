@@ -343,3 +343,96 @@ def test_trigger_rotate_url_falls_back_to_backups_and_redacts_secrets(tmp_path):
     assert 'https://backup.example' in msg
 
 
+def test_proxy_rotation_logs_ip_change_json_error_and_retry_stats(monkeypatch):
+    class JsonResponse:
+        def __init__(self, payload, status=200):
+            self.status = status
+            self._payload = json.dumps(payload).encode('utf-8')
+
+        def read(self, _=None):
+            return self._payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    ips = iter(['10.0.0.1', '10.0.0.2', '10.0.0.2'])
+
+    class RotateApiOpener:
+        def open(self, request, timeout=0):
+            if 'primary.example' in request.full_url:
+                return JsonResponse({'status': 'err', 'message': 'Wait 60 sec'})
+            return JsonResponse({'status': 'ok', 'new_ip': '10.0.0.2'})
+
+    cfg = ProxyConfig(
+        host='127.0.0.1',
+        port=8080,
+        rotate_url='https://primary.example/reset?proxy_key=k1',
+        backup_rotate_urls=['https://backup.example/reset?proxy_key=k2'],
+        rotate_settle_seconds=0.0,
+    )
+    bridge = LocalProxyBridge(cfg, rotate_opener=RotateApiOpener(), ip_lookup=lambda _: next(ips))
+    bridge._server = SimpleNamespace(server_address=('127.0.0.1', 55555))
+
+    first = bridge.rotate()
+    assert 'https://backup.example' in first
+    assert 'IP: 10.0.0.2 (changed from 10.0.0.1)' in first
+
+    second = bridge.rotate()
+    assert 'IP: 10.0.0.2 (SAME IP as previous!)' in second
+
+    class ErrorOnlyOpener:
+        def open(self, request, timeout=0):
+            return JsonResponse({'status': 'err', 'message': 'Proxy expired'})
+
+    bridge_fail = LocalProxyBridge(cfg, rotate_opener=ErrorOnlyOpener(), ip_lookup=lambda _: '10.0.0.1')
+    bridge_fail._server = SimpleNamespace(server_address=('127.0.0.1', 55555))
+    with pytest.raises(RuntimeError, match='Wait 60 sec|Proxy expired'):
+        bridge_fail.rotate()
+
+    centres = load_centres(ROOT / 'input/Driving_Test_Centres.xlsx')
+    candidate = load_candidates(ROOT / 'input/Driving_Test_Candidates.xlsx', centres, demo=True)[0]
+    selectors = json.loads((ROOT / 'config/selectors.json').read_text())
+    events = []
+    fake_now = [100.0]
+    monkeypatch.setattr('testflow.automation.time.monotonic', lambda: fake_now[0])
+    results = iter([1, RuntimeError('Wait 60 sec')])
+
+    class SwitchingRotator:
+        is_proxy = True
+
+        def switch(self):
+            val = next(results)
+            if isinstance(val, Exception):
+                raise val
+            return 'UK proxy (https://backup.example, IP: 10.0.0.2 (changed from 10.0.0.1))'
+
+    wf = Workflow(
+        SimpleNamespace(is_closed=lambda: False),
+        candidate,
+        centres,
+        selectors,
+        lambda s, m: events.append((s, m)),
+        retry_on_no_match=True,
+        wifi_switcher=SwitchingRotator(),
+        wifi_switch_interval=15.0,
+    )
+    wf.in_retry_loop = True
+    wf.last_wifi_switch = 100.0
+    wf.show_more_clicks = 3
+    wf.show_more_retries_count = 2
+    wf.find_centre_retry_count = 1
+    fake_now[0] = 122.5
+    assert wf.maybe_switch_wifi() is True
+    fake_now[0] = 140.0
+    assert wf.maybe_switch_wifi() is False
+
+    assert events[0][0] == 'SWITCHING_PROXY' and '22.5s on current connection' in events[0][1]
+    assert events[1][0] == 'PROXY_ROTATED' and 'Switches worked: 1/1' in events[1][1]
+    assert 'Show more clicks: 3' in events[1][1] and 'Show more retries: 2' in events[1][1]
+    assert events[3][0] == 'PROXY_ROTATE_FAILED' and 'Switches worked: 1/2, failed: 1' in events[3][1]
+
+
+

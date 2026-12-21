@@ -57,6 +57,12 @@ class Workflow:
         self.completed = []
         self.advertised_dates = {}
         self.step_started = time.monotonic()
+        self.show_more_clicks = 0
+        self.show_more_retries_count = 0
+        self.find_centre_retry_count = 0
+        self.switch_attempts = 0
+        self.switch_successes = 0
+        self.switch_failures = 0
 
     def loc(self, key):
         locator = self.page.locator(self.s[key])
@@ -349,6 +355,19 @@ class Workflow:
         text = str(error)
         return any(code in text for code in CONNECTION_ERRORS)
 
+    def _current_switch_elapsed(self):
+        if self.last_wifi_switch is None:
+            return 0.0
+        return max(0.0, time.monotonic() - self.last_wifi_switch)
+
+    def _retry_stats_summary(self):
+        return (
+            f'Show more clicks: {self.show_more_clicks}, '
+            f'Show more retries: {self.show_more_retries_count}, '
+            f'Find centre retries: {self.find_centre_retry_count}, '
+            f'Switches worked: {self.switch_successes}/{self.switch_attempts}'
+        )
+
     def maybe_switch_wifi(self, force=False):
         """Switch Wi-Fi periodically during retries so search-limit blocks never occur."""
         if self.wifi_switcher is None:
@@ -359,28 +378,35 @@ class Workflow:
         if self.last_wifi_switch is None:
             self.last_wifi_switch = now
             return False
-        if now - self.last_wifi_switch < self.wifi_switch_interval:
+        elapsed = now - self.last_wifi_switch
+        if elapsed < self.wifi_switch_interval:
             return False
         is_proxy = getattr(self.wifi_switcher, 'is_proxy', False)
+        self.switch_attempts += 1
         self.emit(
             'SWITCHING_PROXY' if is_proxy else 'SWITCHING_WIFI',
-            f'Rotating proxy IP after {self.wifi_switch_interval:g}s to avoid search limits.'
+            f'Rotating proxy IP after {elapsed:.1f}s on current connection (interval {self.wifi_switch_interval:g}s; attempt #{self.switch_attempts}).'
             if is_proxy else
-            f'Switching Wi-Fi after {self.wifi_switch_interval:g}s to avoid search limits.',
+            f'Switching Wi-Fi after {elapsed:.1f}s on current connection (interval {self.wifi_switch_interval:g}s; attempt #{self.switch_attempts}).',
         )
         try:
             target = self.wifi_switcher.switch() if hasattr(self.wifi_switcher, 'switch') else self.wifi_switcher()
         except (RuntimeError, OSError) as error:
+            self.switch_failures += 1
             self.last_wifi_switch = time.monotonic()
-            self.emit('PROXY_ROTATE_FAILED' if is_proxy else 'WIFI_SWITCH_UNCONFIRMED', str(error))
+            self.emit(
+                'PROXY_ROTATE_FAILED' if is_proxy else 'WIFI_SWITCH_UNCONFIRMED',
+                f'{error} (Switches worked: {self.switch_successes}/{self.switch_attempts}, failed: {self.switch_failures}).',
+            )
             return False
+        self.switch_successes += 1
         self.last_wifi_switch = time.monotonic()
         if is_proxy:
             detail = f'Rotated to {target}.' if target else 'Proxy IP rotated.'
-            self.emit('PROXY_ROTATED', f'{detail} Continuing search.')
+            self.emit('PROXY_ROTATED', f'{detail} ({self._retry_stats_summary()}). Continuing search.')
         else:
             detail = f'Switched Wi-Fi to {target}.' if target else 'Wi-Fi switch confirmed.'
-            self.emit('WIFI_SWITCH_CONFIRMED', f'{detail} Continuing search.')
+            self.emit('WIFI_SWITCH_CONFIRMED', f'{detail} ({self._retry_stats_summary()}). Continuing search.')
         return True
 
     def wait_with_wifi_checks(self, seconds):
@@ -427,29 +453,42 @@ class Workflow:
         if not self.retry_on_no_match:
             return self.find_appointment()
         attempt = 0
-        while True:
-            try:
-                return self.find_appointment()
-            except WorkflowStop as error:
-                if error.status not in ('NO_MATCH', 'NO_APPROVED_CENTRE', 'PAGINATION_STALLED', 'CONNECTION_INTERRUPTED'):
-                    raise
-                if self.max_find_centre_retries is not None and attempt >= self.max_find_centre_retries:
-                    raise
-            except PlaywrightError as error:
-                if not (self.is_connection_error(error) or isinstance(error, PlaywrightTimeout)):
-                    raise
-                if self.max_find_centre_retries is not None and attempt >= self.max_find_centre_retries:
-                    raise
-                self.emit('WAITING_FOR_CONNECTION', 'Connection or page load interrupted while searching. Retrying search.')
-            attempt += 1
-            if self.max_find_centre_retries is not None and attempt > self.max_find_centre_retries:
-                raise WorkflowStop('NO_MATCH', 'No matching appointment was found after all Find Centre retries.')
-            self.in_retry_loop = True
-            self.maybe_switch_wifi()
-            self.wait_with_wifi_checks(self.retry_delay)
-            self.maybe_switch_wifi()
-            self.return_to_centre_search()
-            self.emit('FIND_CENTRE_RETRY', f'No date availability found after Show more results. Retrying with Find test centres (attempt {attempt}).')
+        try:
+            while True:
+                try:
+                    return self.find_appointment()
+                except WorkflowStop as error:
+                    if error.status not in ('NO_MATCH', 'NO_APPROVED_CENTRE', 'PAGINATION_STALLED', 'CONNECTION_INTERRUPTED'):
+                        raise
+                    if self.max_find_centre_retries is not None and attempt >= self.max_find_centre_retries:
+                        raise
+                except PlaywrightError as error:
+                    if not (self.is_connection_error(error) or isinstance(error, PlaywrightTimeout)):
+                        raise
+                    if self.max_find_centre_retries is not None and attempt >= self.max_find_centre_retries:
+                        raise
+                    self.emit('WAITING_FOR_CONNECTION', 'Connection or page load interrupted while searching. Retrying search.')
+                attempt += 1
+                if self.max_find_centre_retries is not None and attempt > self.max_find_centre_retries:
+                    raise WorkflowStop('NO_MATCH', 'No matching appointment was found after all Find Centre retries.')
+                self.find_centre_retry_count += 1
+                self.in_retry_loop = True
+                self.maybe_switch_wifi()
+                self.wait_with_wifi_checks(self.retry_delay)
+                self.maybe_switch_wifi()
+                self.return_to_centre_search()
+                self.emit(
+                    'FIND_CENTRE_RETRY',
+                    f'No date availability found after Show more results. Retrying with Find test centres '
+                    f'(attempt {attempt}; current switch run time: {self._current_switch_elapsed():.1f}s; {self._retry_stats_summary()}).',
+                )
+        finally:
+            if any((self.show_more_clicks, self.show_more_retries_count, self.find_centre_retry_count, self.switch_attempts)):
+                self.emit(
+                    'RETRY_SUMMARY',
+                    f'Current switch run time: {self._current_switch_elapsed():.1f}s | '
+                    f'{self._retry_stats_summary()} (failed: {self.switch_failures}).',
+                )
 
     def find_appointment(self):
         c = self.candidate
@@ -656,9 +695,19 @@ class Workflow:
                     return False
                 previous_ids = tuple(self.loc('centre_links').evaluate_all('(nodes)=>nodes.map(n=>n.id)'))
                 if attempt == 0:
-                    self.emit('MORE_CENTRES', 'No selected match yet. Loading the next displayed centre results once.')
+                    self.show_more_clicks += 1
+                    self.emit(
+                        'MORE_CENTRES',
+                        f'No selected match yet. Loading the next displayed centre results once '
+                        f'(current switch run time: {self._current_switch_elapsed():.1f}s; {self._retry_stats_summary()}).',
+                    )
                 else:
-                    self.emit('MORE_CENTRES_RETRY', f'Retrying Show more results (attempt {attempt} of {self.show_more_retries}).')
+                    self.show_more_retries_count += 1
+                    self.emit(
+                        'MORE_CENTRES_RETRY',
+                        f'Retrying Show more results (attempt {attempt} of {self.show_more_retries}; '
+                        f'current switch run time: {self._current_switch_elapsed():.1f}s; {self._retry_stats_summary()}).',
+                    )
                 try:
                     more.click()
                     self.page.wait_for_function('''(old) => {
