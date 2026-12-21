@@ -435,4 +435,56 @@ def test_proxy_rotation_logs_ip_change_json_error_and_retry_stats(monkeypatch):
     assert events[3][0] == 'PROXY_ROTATE_FAILED' and 'Switches worked: 1/2, failed: 1' in events[3][1]
 
 
+def test_slow_cooldown_proxy_paces_requests_and_retries_cooldown(monkeypatch):
+    centres = load_centres(ROOT / 'input/Driving_Test_Centres.xlsx')
+    candidate = load_candidates(ROOT / 'input/Driving_Test_Candidates.xlsx', centres, demo=True)[0]
+    selectors = json.loads((ROOT / 'config/selectors.json').read_text())
+
+    fake_now = [100.0]
+    monkeypatch.setattr('testflow.automation.time.monotonic', lambda: fake_now[0])
+
+    outcomes = iter([RuntimeError('http://81.200.155.214: Already change IP, please wait'), 'UK proxy (IP: 2.2.2.2 (changed from 1.1.1.1))'])
+    events = []
+
+    class CooldownRotator:
+        is_proxy = True
+
+        def switch(self):
+            val = next(outcomes)
+            if isinstance(val, Exception):
+                raise val
+            return val
+
+    class FakePage:
+        def is_closed(self):
+            return False
+
+        def wait_for_timeout(self, ms):
+            fake_now[0] += ms / 1000.0
+
+    wf = Workflow(
+        FakePage(),
+        candidate,
+        centres,
+        selectors,
+        lambda s, m: events.append((s, m)),
+        retry_on_no_match=True,
+        wifi_switcher=CooldownRotator(),
+        wifi_switch_interval=60.0,
+    )
+    wf.check_stop_conditions = lambda read_timeout=None: ''
+    wf.guard = lambda: ''
+    wf.last_wifi_switch = 100.0
+    wf.requests_on_current_ip = 5
+    fake_now[0] = 120.0
+
+    wf._pace_proxy_search()
+    assert fake_now[0] >= 170.0
+    assert any(s == 'PACING_PROXY' for s, _ in events)
+    assert any(s == 'PROXY_COOLDOWN_WAIT' for s, _ in events)
+    assert any(s == 'PROXY_ROTATED' and 'Switches worked: 1/1' in m for s, m in events)
+    assert wf.requests_on_current_ip == 0
+
+
+
 

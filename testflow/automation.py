@@ -63,6 +63,8 @@ class Workflow:
         self.switch_attempts = 0
         self.switch_successes = 0
         self.switch_failures = 0
+        self.requests_on_current_ip = 0
+        self.last_proxy_request_at = None
 
     def loc(self, key):
         locator = self.page.locator(self.s[key])
@@ -368,6 +370,50 @@ class Workflow:
             f'Switches worked: {self.switch_successes}/{self.switch_attempts}'
         )
 
+    def _sleep_guarded(self, seconds):
+        deadline = time.monotonic() + max(0.0, seconds)
+        while True:
+            self.guard()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            if hasattr(self.page, 'wait_for_timeout'):
+                self.page.wait_for_timeout(min(500, remaining * 1000))
+            else:
+                time.sleep(min(0.5, remaining))
+
+    def _is_slow_cooldown_proxy(self):
+        return (
+            self.retry_on_no_match
+            and self.wifi_switcher is not None
+            and getattr(self.wifi_switcher, 'is_proxy', False)
+            and self.wifi_switch_interval >= 30
+        )
+
+    def _pace_proxy_search(self):
+        if not self._is_slow_cooldown_proxy():
+            return
+        if self.last_wifi_switch is None:
+            self.last_wifi_switch = time.monotonic()
+        if self.requests_on_current_ip >= 5:
+            remaining = max(0.0, self.wifi_switch_interval - (time.monotonic() - self.last_wifi_switch))
+            if remaining > 0:
+                self.emit(
+                    'PACING_PROXY',
+                    f'Reached {self.requests_on_current_ip} searches on current IP; waiting {remaining:.1f}s for proxy cooldown before rotating IP.',
+                )
+                self._sleep_guarded(remaining)
+            self.maybe_switch_wifi(force=True)
+        if self.last_proxy_request_at is not None:
+            min_gap = min(8.0, max(2.0, self.wifi_switch_interval / 8.0))
+            gap_wait = max(0.0, min_gap - (time.monotonic() - self.last_proxy_request_at))
+            if gap_wait > 0:
+                self._sleep_guarded(gap_wait)
+
+    def _record_proxy_search(self):
+        self.requests_on_current_ip += 1
+        self.last_proxy_request_at = time.monotonic()
+
     def maybe_switch_wifi(self, force=False):
         """Switch Wi-Fi periodically during retries so search-limit blocks never occur."""
         if self.wifi_switcher is None:
@@ -389,17 +435,30 @@ class Workflow:
             if is_proxy else
             f'Switching Wi-Fi after {elapsed:.1f}s on current connection (interval {self.wifi_switch_interval:g}s; attempt #{self.switch_attempts}).',
         )
-        try:
-            target = self.wifi_switcher.switch() if hasattr(self.wifi_switcher, 'switch') else self.wifi_switcher()
-        except (RuntimeError, OSError) as error:
-            self.switch_failures += 1
-            self.last_wifi_switch = time.monotonic()
-            self.emit(
-                'PROXY_ROTATE_FAILED' if is_proxy else 'WIFI_SWITCH_UNCONFIRMED',
-                f'{error} (Switches worked: {self.switch_successes}/{self.switch_attempts}, failed: {self.switch_failures}).',
-            )
-            return False
+        cooldown_retries = 6 if (is_proxy and self.wifi_switch_interval >= 30) else 0
+        retry = 0
+        while True:
+            try:
+                target = self.wifi_switcher.switch() if hasattr(self.wifi_switcher, 'switch') else self.wifi_switcher()
+                break
+            except (RuntimeError, OSError) as error:
+                lower = str(error).lower()
+                is_cooldown = any(phrase in lower for phrase in ('already change ip', 'please wait', 'cooldown'))
+                if is_cooldown and retry < cooldown_retries:
+                    retry += 1
+                    self.emit('PROXY_COOLDOWN_WAIT', f'{error} Waiting 10s for proxy reset ({retry}/{cooldown_retries}).')
+                    self._sleep_guarded(10.0)
+                    continue
+                self.switch_failures += 1
+                self.last_wifi_switch = time.monotonic()
+                self.emit(
+                    'PROXY_ROTATE_FAILED' if is_proxy else 'WIFI_SWITCH_UNCONFIRMED',
+                    f'{error} (Switches worked: {self.switch_successes}/{self.switch_attempts}, failed: {self.switch_failures}).',
+                )
+                return False
         self.switch_successes += 1
+        self.requests_on_current_ip = 0
+        self.last_proxy_request_at = None
         self.last_wifi_switch = time.monotonic()
         if is_proxy:
             detail = f'Rotated to {target}.' if target else 'Proxy IP rotated.'
@@ -511,6 +570,8 @@ class Workflow:
                 self.emit('CENTRES_MATCHED', f'Checking approved centre in priority order: {centre.centre_name}')
                 self.guard()
                 self.maybe_switch_wifi()
+                self._pace_proxy_search()
+                self._record_proxy_search()
                 self.goto_with_recovery(href)
                 self.guard()
                 if not self.calendar_matches(centre):
@@ -556,6 +617,9 @@ class Workflow:
                 failed_connection.append(request.failure)
 
         if self.retry_on_no_match:
+            if self.requests_on_current_ip > 0:
+                self._pace_proxy_search()
+            self._record_proxy_search()
             self.page.on('requestfailed', on_search_fail)
         try:
             self.click_next(self.loc('search_submit'))
@@ -690,6 +754,7 @@ class Workflow:
                 check_service_errors()
                 if self.retry_on_no_match:
                     self.maybe_switch_wifi()
+                    self._pace_proxy_search()
                 more = self.loc('more_centres')
                 if not more.is_visible() or not self.usable_navigation_control(more):
                     return False
@@ -708,6 +773,7 @@ class Workflow:
                         f'Retrying Show more results (attempt {attempt} of {self.show_more_retries}; '
                         f'current switch run time: {self._current_switch_elapsed():.1f}s; {self._retry_stats_summary()}).',
                     )
+                self._record_proxy_search()
                 try:
                     more.click()
                     self.page.wait_for_function('''(old) => {
