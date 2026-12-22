@@ -535,5 +535,27 @@ def test_verify_proxy_connection_and_reported_ip_skips_extra_lookup():
         srv.server_close()
 
 
+def test_close_existing_debug_chrome_targets_only_debug_profile(monkeypatch):
+    import queue as queue_mod
+    import threading as threading_mod
+    from demo_launcher import DemoLauncher
+
+    launcher = object.__new__(DemoLauncher)
+    launcher.messages = queue_mod.Queue()
+    calls = []
+    open_states = iter([True, True, False])
+
+    monkeypatch.setattr(DemoLauncher, '_port_open', staticmethod(lambda host, port, timeout=0.4: next(open_states)))
+    monkeypatch.setattr('demo_launcher.subprocess.run', lambda cmd, **kw: calls.append(cmd) or SimpleNamespace(returncode=0))
+    monkeypatch.setattr('demo_launcher.time.sleep', lambda *_: None)
+
+    cancel = threading_mod.Event()
+    launcher._close_existing_debug_chrome('/Users/test/dvsa-chrome-debug', cancel)
+    assert calls == [['/usr/bin/pkill', '-TERM', '-f', '--', '--user-data-dir=/Users/test/dvsa-chrome-debug']]
+    kind, msg = launcher.messages.get_nowait()
+    assert kind == 'line' and 'closing it automatically' in msg
+
+
+
 
 

@@ -242,19 +242,43 @@ class DemoLauncher:
             return
         self.launch_process(command)
 
+    @staticmethod
+    def _port_open(host, port, timeout=0.4):
+        try:
+            with socket.create_connection((host, port), timeout=timeout):
+                return True
+        except OSError:
+            return False
+
+    def _close_existing_debug_chrome(self, profile, cancel):
+        if not self._port_open('127.0.0.1', 9222):
+            return
+        self.messages.put(('line', 'Previous debug Chrome detected on port 9222; closing it automatically…\n'))
+        pattern = f'--user-data-dir={profile}'
+        for sig, wait_seconds in (('-TERM', 3.0), ('-KILL', 2.0)):
+            subprocess.run(['/usr/bin/pkill', sig, '-f', '--', pattern], capture_output=True, text=True)
+            deadline = time.monotonic() + wait_seconds
+            while time.monotonic() < deadline and not cancel.is_set():
+                if not self._port_open('127.0.0.1', 9222, timeout=0.25):
+                    time.sleep(0.3)
+                    return
+                cancel.wait(0.25)
+            if cancel.is_set():
+                return
+        if self._port_open('127.0.0.1', 9222):
+            raise RuntimeError('Port 9222 is still in use by another browser window. Close it and click Start again.')
+
     def open_debug_chrome(self, cancel, proxy_url=None):
         try:
+            profile = str(Path.home() / 'dvsa-chrome-debug')
             if proxy_url and self.proxy_bridge is not None:
-                try:
-                    with socket.create_connection(('127.0.0.1', 9222), timeout=0.5):
-                        raise RuntimeError('Debug Chrome is already open on port 9222. Quit Google Chrome (Cmd+Q) and click Start again so the active proxy bridge is used.')
-                except OSError:
-                    pass
                 verify_proxy_connection(self.proxy_bridge.config)
                 initial_ip = self.proxy_bridge.current_public_ip()
                 if initial_ip and not cancel.is_set():
                     self.messages.put(('line', f'Initial proxy IP: {initial_ip}\n'))
-            profile = str(Path.home() / 'dvsa-chrome-debug')
+            self._close_existing_debug_chrome(profile, cancel)
+            if cancel.is_set():
+                return
             chrome_args = [
                 '/usr/bin/open', '-na', 'Google Chrome', '--args',
                 '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=9222',
