@@ -118,15 +118,15 @@ def lookup_public_ip(proxy_url=None, timeout=4.0):
     return ''
 
 
-def verify_proxy_connection(config: ProxyConfig, timeout=6.0):
-    """Fail fast with a sanitized reason if the upstream proxy host/port/auth cannot tunnel."""
+def verify_proxy_connection(config: ProxyConfig, timeout=6.0, target_host='driverpracticaltest.dvsa.gov.uk'):
+    """Fail fast with a sanitized reason if the upstream proxy rejects or drops DVSA tunnels."""
     username = config.session_template.replace('{session}', '1') if config.session_template else config.username
     sock = None
     try:
         if config.protocol == 'socks5':
-            sock = _socks5_connect(config.host, config.port, 'api.ipify.org', 443, username, config.password.get_secret_value(), timeout=timeout)
+            sock = _socks5_connect(config.host, config.port, target_host, 443, username, config.password.get_secret_value(), timeout=timeout)
         else:
-            sock, _ = _http_upstream_connect(config, username, 'api.ipify.org', 443, timeout=timeout)
+            sock, _ = _http_upstream_connect(config, username, target_host, 443, timeout=timeout)
     except socket.gaierror:
         raise RuntimeError(f'Cannot resolve proxy host {config.host} (check Mac DNS or use the proxy server numeric IP).') from None
     except (OSError, ValueError, ConnectionError) as error:

@@ -493,6 +493,21 @@ def test_verify_proxy_connection_and_reported_ip_skips_extra_lookup():
     with pytest.raises(RuntimeError, match='Cannot resolve proxy host nonexistent.invalid'):
         verify_proxy_connection(bad_cfg, timeout=1.0)
 
+    class Reject403Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.recv(4096)
+            self.request.sendall(b'HTTP/1.0 403 Forbidden\r\nX-Error-Code: 403\r\n\r\n')
+
+    reject_srv = socketserver.ThreadingTCPServer(('127.0.0.1', 0), Reject403Handler)
+    reject_srv.daemon_threads = True
+    threading.Thread(target=reject_srv.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(RuntimeError, match='403 Forbidden'):
+            verify_proxy_connection(ProxyConfig(host='127.0.0.1', port=reject_srv.server_address[1]), timeout=2.0)
+    finally:
+        reject_srv.shutdown()
+        reject_srv.server_close()
+
     class OkHandler(socketserver.BaseRequestHandler):
         def handle(self):
             self.request.recv(4096)
