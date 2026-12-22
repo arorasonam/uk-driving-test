@@ -479,11 +479,60 @@ def test_slow_cooldown_proxy_paces_requests_and_retries_cooldown(monkeypatch):
     fake_now[0] = 120.0
 
     wf._pace_proxy_search()
-    assert fake_now[0] >= 164.0
+    assert fake_now[0] >= 163.0
     assert any(s == 'PACING_PROXY' for s, _ in events)
     assert any(s == 'PROXY_COOLDOWN_WAIT' for s, _ in events)
     assert any(s == 'PROXY_ROTATED' and 'Switches worked: 1/1' in m for s, m in events)
     assert wf.requests_on_current_ip == 0
+
+
+def test_verify_proxy_connection_and_reported_ip_skips_extra_lookup():
+    from testflow.proxy import verify_proxy_connection
+
+    bad_cfg = ProxyConfig(host='nonexistent.invalid', port=8080)
+    with pytest.raises(RuntimeError, match='Cannot resolve proxy host nonexistent.invalid'):
+        verify_proxy_connection(bad_cfg, timeout=1.0)
+
+    class OkHandler(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.recv(4096)
+            self.request.sendall(b'HTTP/1.1 200 Connection Established\r\n\r\n')
+
+    srv = socketserver.ThreadingTCPServer(('127.0.0.1', 0), OkHandler)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        good_cfg = ProxyConfig(
+            host='127.0.0.1',
+            port=srv.server_address[1],
+            rotate_url='https://api.example/rotate',
+            rotate_settle_seconds=0.0,
+        )
+        verify_proxy_connection(good_cfg, timeout=2.0)
+
+        class JsonResp:
+            status = 200
+            def read(self, _=None):
+                return b'{"status":"ok","new_ip":"9.9.9.9"}'
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        lookups = []
+        bridge = LocalProxyBridge(
+            good_cfg,
+            rotate_opener=SimpleNamespace(open=lambda req, timeout=0: JsonResp()),
+            ip_lookup=lambda _: lookups.append(1) or '8.8.8.8',
+        )
+        bridge._server = SimpleNamespace(server_address=('127.0.0.1', 55555))
+        assert bridge.current_public_ip() == '8.8.8.8'
+        label = bridge.rotate()
+        assert 'IP: 9.9.9.9 (changed from 8.8.8.8)' in label
+        assert len(lookups) == 1
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 

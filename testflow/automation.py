@@ -435,7 +435,7 @@ class Workflow:
             if is_proxy else
             f'Switching Wi-Fi after {elapsed:.1f}s on current connection (interval {self.wifi_switch_interval:g}s; attempt #{self.switch_attempts}).',
         )
-        cooldown_retries = 8 if (is_proxy and self.wifi_switch_interval >= 30) else 0
+        cooldown_retries = 10 if (is_proxy and self.wifi_switch_interval >= 30) else 0
         retry = 0
         while True:
             try:
@@ -446,8 +446,8 @@ class Workflow:
                 is_cooldown = any(phrase in lower for phrase in ('already change ip', 'please wait', 'cooldown'))
                 if is_cooldown and retry < cooldown_retries:
                     retry += 1
-                    self.emit('PROXY_COOLDOWN_WAIT', f'{error} Waiting 4s for proxy reset ({retry}/{cooldown_retries}).')
-                    self._sleep_guarded(4.0)
+                    self.emit('PROXY_COOLDOWN_WAIT', f'{error} Waiting 3s for proxy reset ({retry}/{cooldown_retries}).')
+                    self._sleep_guarded(3.0)
                     continue
                 self.switch_failures += 1
                 self.last_wifi_switch = time.monotonic()

@@ -33,7 +33,7 @@ class ProxyConfig(BaseModel):
     backup_rotate_urls: list[str] = Field(default_factory=list, repr=False)
     rotate_method: Literal['GET', 'POST'] = 'GET'
     rotate_timeout: float = Field(default=20.0, gt=0, le=120)
-    rotate_settle_seconds: float = Field(default=3.0, ge=0, le=30)
+    rotate_settle_seconds: float = Field(default=1.5, ge=0, le=30)
     session_template: str = ''
 
     @field_validator('host')
@@ -103,10 +103,10 @@ def _ssl_context():
         return ssl.create_default_context()
 
 
-def lookup_public_ip(proxy_url=None, timeout=10.0):
+def lookup_public_ip(proxy_url=None, timeout=4.0):
     handler = ProxyHandler({'http': proxy_url, 'https': proxy_url} if proxy_url else {})
     opener = build_opener(handler, HTTPSHandler(context=_ssl_context()))
-    for probe_url in ('https://api.ipify.org', 'http://api.ipify.org', 'https://ifconfig.me/ip'):
+    for probe_url in ('https://api.ipify.org', 'http://api.ipify.org'):
         try:
             req = Request(probe_url, headers={'User-Agent': 'curl/8.0', 'Accept': '*/*'})
             with opener.open(req, timeout=timeout) as response:
@@ -116,6 +116,28 @@ def lookup_public_ip(proxy_url=None, timeout=10.0):
         except Exception:
             continue
     return ''
+
+
+def verify_proxy_connection(config: ProxyConfig, timeout=6.0):
+    """Fail fast with a sanitized reason if the upstream proxy host/port/auth cannot tunnel."""
+    username = config.session_template.replace('{session}', '1') if config.session_template else config.username
+    sock = None
+    try:
+        if config.protocol == 'socks5':
+            sock = _socks5_connect(config.host, config.port, 'api.ipify.org', 443, username, config.password.get_secret_value(), timeout=timeout)
+        else:
+            sock, _ = _http_upstream_connect(config, username, 'api.ipify.org', 443, timeout=timeout)
+    except socket.gaierror:
+        raise RuntimeError(f'Cannot resolve proxy host {config.host} (check Mac DNS or use the proxy server numeric IP).') from None
+    except (OSError, ValueError, ConnectionError) as error:
+        detail = _safe_error_reason(error)
+        raise RuntimeError(f'Upstream proxy {config.host}:{config.port} failed ({detail}). Check if proxy is active and credentials are valid.') from None
+    finally:
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
 
 
 def _parse_rotate_response(body):
@@ -347,7 +369,10 @@ class LocalProxyBridge:
     def current_public_ip(self):
         if self.ip_lookup is None or not self.proxy_url:
             return ''
-        return self.ip_lookup(self.proxy_url)
+        ip = self.ip_lookup(self.proxy_url)
+        if ip and self._last_ip is None:
+            self._last_ip = ip
+        return ip
 
     def rotate(self):
         prev_ip = self._last_ip
@@ -366,7 +391,7 @@ class LocalProxyBridge:
             details.append(endpoint)
         if not details:
             raise RuntimeError('Proxy config has neither rotate_url nor session_template configured.')
-        ip = self.current_public_ip() or reported_ip
+        ip = reported_ip or self.current_public_ip()
         if ip:
             self._last_ip = ip
             if prev_ip and ip != prev_ip:

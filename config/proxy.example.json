@@ -9,6 +9,6 @@
   "backup_rotate_urls": [],
   "rotate_method": "GET",
   "rotate_timeout": 20,
-  "rotate_settle_seconds": 3.0,
+  "rotate_settle_seconds": 1.5,
   "session_template": ""
 }

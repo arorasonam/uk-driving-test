@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import queue
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,7 @@ from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 from urllib.parse import urlsplit
 
-from testflow.proxy import LocalProxyBridge, load_proxy_config
+from testflow.proxy import LocalProxyBridge, load_proxy_config, verify_proxy_connection
 
 ROOT = Path(__file__).resolve().parent
 
@@ -244,6 +245,12 @@ class DemoLauncher:
     def open_debug_chrome(self, cancel, proxy_url=None):
         try:
             if proxy_url and self.proxy_bridge is not None:
+                try:
+                    with socket.create_connection(('127.0.0.1', 9222), timeout=0.5):
+                        raise RuntimeError('Debug Chrome is already open on port 9222. Quit Google Chrome (Cmd+Q) and click Start again so the active proxy bridge is used.')
+                except OSError:
+                    pass
+                verify_proxy_connection(self.proxy_bridge.config)
                 initial_ip = self.proxy_bridge.current_public_ip()
                 if initial_ip and not cancel.is_set():
                     self.messages.put(('line', f'Initial proxy IP: {initial_ip}\n'))
