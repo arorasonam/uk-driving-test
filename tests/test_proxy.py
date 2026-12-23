@@ -571,6 +571,26 @@ def test_close_existing_debug_chrome_targets_only_debug_profile(monkeypatch):
     assert kind == 'line' and 'closing it automatically' in msg
 
 
+def test_proxy_platform_compat_report_ip_and_list_rotate_response():
+    from testflow.proxy import _parse_rotate_response, lookup_public_ip
+
+    err, ip = _parse_rotate_response(b'[{"node_id": "gb-vod-1", "new_ip": "148.252.10.20"}]')
+    assert err == '' and ip == '148.252.10.20'
+
+    cfg = ProxyConfig(
+        host='127.0.0.1',
+        port=8888,
+        password='internal',
+        session_template='country-GB-session-{session}',
+        rotate_url='http://127.0.0.1:8000/api/rotate?country=GB',
+        report_ip=True,
+    )
+    bridge = LocalProxyBridge(cfg)
+    assert bridge.ip_lookup is lookup_public_ip
+    assert bridge.current_username() == 'country-GB-session-1'
+
+
+
 
 
 

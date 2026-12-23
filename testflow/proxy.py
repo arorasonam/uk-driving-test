@@ -12,7 +12,7 @@ import ssl
 import struct
 import threading
 import time
-from typing import Literal
+from typing import Literal, Optional
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 from urllib.parse import urlsplit
@@ -35,6 +35,7 @@ class ProxyConfig(BaseModel):
     rotate_timeout: float = Field(default=20.0, gt=0, le=120)
     rotate_settle_seconds: float = Field(default=1.5, ge=0, le=30)
     session_template: str = ''
+    report_ip: Optional[bool] = None
 
     @field_validator('host')
     @classmethod
@@ -148,6 +149,8 @@ def _parse_rotate_response(body):
         data = json.loads(text)
     except ValueError:
         return '', ''
+    if isinstance(data, list):
+        data = data[0] if data else None
     if not isinstance(data, dict):
         return '', ''
     status = str(data.get('status', '')).strip().lower()
@@ -307,7 +310,9 @@ class LocalProxyBridge:
         self.rotate_opener = rotate_opener
         if ip_lookup is not None:
             self.ip_lookup = ip_lookup
-        elif config.host in ('127.0.0.1', 'localhost', '::1'):
+        elif config.report_ip is True:
+            self.ip_lookup = lookup_public_ip
+        elif config.report_ip is False or config.host in ('127.0.0.1', 'localhost', '::1'):
             self.ip_lookup = None
         else:
             self.ip_lookup = lookup_public_ip
