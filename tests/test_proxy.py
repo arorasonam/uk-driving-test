@@ -644,6 +644,41 @@ def test_workflow_prints_current_ip_across_proxy_and_search_logs(monkeypatch):
         assert 'Current IP: 188.29.10.22' in wf._retry_stats_summary()
 
 
+def test_return_to_centre_search_timeout_reports_session_expired():
+    from testflow.automation import WorkflowStop
+
+    class MissingLocator:
+        def count(self):
+            return 0
+
+        def is_visible(self):
+            return False
+
+    class FakePage:
+        url = 'https://driverpracticaltest.dvsa.gov.uk/application'
+
+        def is_closed(self):
+            return False
+
+        def goto(self, *a, **kw):
+            return None
+
+    wf = Workflow.__new__(Workflow)
+    wf.page = FakePage()
+    wf.s = {'search_location': '#test-centres-input', 'search_submit': '#test-centres-submit', 'change_centre': '#change-test-centre'}
+    wf.search_page_url = 'https://driverpracticaltest.dvsa.gov.uk/manage'
+    wf.guard = lambda: ''
+    wf.loc = lambda key: MissingLocator()
+    wf.wait_visible = lambda loc, timeout=30000: (_ for _ in ()).throw(
+        __import__('playwright.sync_api', fromlist=['TimeoutError']).TimeoutError('Timeout 399ms exceeded.')
+    )
+
+    with pytest.raises(WorkflowStop) as exc_info:
+        wf.return_to_centre_search()
+    assert exc_info.value.status == 'SESSION_EXPIRED'
+
+
+
 
 
 

@@ -520,7 +520,14 @@ class Workflow:
                 return
         if self.search_page_url:
             self.goto_with_recovery(self.search_page_url)
-        self.wait_visible(self.loc('search_location'), timeout=30000)
+        try:
+            self.wait_visible(self.loc('search_location'), timeout=30000)
+        except PlaywrightTimeout:
+            self.guard()
+            raise WorkflowStop(
+                'SESSION_EXPIRED',
+                'DVSA left the test-centre search screen while retrying (the booking session expired or redirected). Restart from the initial page.',
+            ) from None
 
     def find_appointment_with_retries(self):
         self.unavailable_seen = False
