@@ -65,6 +65,7 @@ class Workflow:
         self.switch_failures = 0
         self.requests_on_current_ip = 0
         self.last_proxy_request_at = None
+        self.current_ip = ''
 
     def loc(self, key):
         locator = self.page.locator(self.s[key])
@@ -362,8 +363,21 @@ class Workflow:
             return 0.0
         return max(0.0, time.monotonic() - self.last_wifi_switch)
 
+    def _update_current_ip(self, target):
+        ip = str(getattr(self.wifi_switcher, 'last_ip', '') or '').strip()
+        if not ip and target:
+            match = re.search(r'\bIP:\s*([^\s),]+)', str(target))
+            if match:
+                candidate = match.group(1).strip()
+                if candidate.lower() not in ('lookup', 'unknown', 'none'):
+                    ip = candidate
+        if ip:
+            self.current_ip = ip
+
     def _retry_stats_summary(self):
+        ip_part = f'Current IP: {self.current_ip}, ' if self.current_ip else ''
         return (
+            f'{ip_part}'
             f'Show more clicks: {self.show_more_clicks}, '
             f'Show more retries: {self.show_more_retries_count}, '
             f'Find centre retries: {self.find_centre_retry_count}, '
@@ -398,9 +412,10 @@ class Workflow:
         if self.requests_on_current_ip >= 5:
             remaining = max(0.0, self.wifi_switch_interval - (time.monotonic() - self.last_wifi_switch))
             if remaining > 0:
+                ip_note = f' ({self.current_ip})' if self.current_ip else ''
                 self.emit(
                     'PACING_PROXY',
-                    f'Reached {self.requests_on_current_ip} searches on current IP; waiting {remaining:.1f}s for proxy cooldown before rotating IP.',
+                    f'Reached {self.requests_on_current_ip} searches on current IP{ip_note}; waiting {remaining:.1f}s for proxy cooldown before rotating IP.',
                 )
                 self._sleep_guarded(remaining)
             self.maybe_switch_wifi(force=True)
@@ -429,11 +444,12 @@ class Workflow:
             return False
         is_proxy = getattr(self.wifi_switcher, 'is_proxy', False)
         self.switch_attempts += 1
+        ip_note = f' from {self.current_ip}' if self.current_ip else ''
         self.emit(
             'SWITCHING_PROXY' if is_proxy else 'SWITCHING_WIFI',
-            f'Rotating proxy IP after {elapsed:.1f}s on current connection (interval {self.wifi_switch_interval:g}s; attempt #{self.switch_attempts}).'
+            f'Rotating proxy IP{ip_note} after {elapsed:.1f}s on current connection (interval {self.wifi_switch_interval:g}s; attempt #{self.switch_attempts}).'
             if is_proxy else
-            f'Switching Wi-Fi after {elapsed:.1f}s on current connection (interval {self.wifi_switch_interval:g}s; attempt #{self.switch_attempts}).',
+            f'Switching Wi-Fi{ip_note} after {elapsed:.1f}s on current connection (interval {self.wifi_switch_interval:g}s; attempt #{self.switch_attempts}).',
         )
         cooldown_retries = 10 if (is_proxy and self.wifi_switch_interval >= 30) else 0
         retry = 0
@@ -460,6 +476,7 @@ class Workflow:
         self.requests_on_current_ip = 0
         self.last_proxy_request_at = None
         self.last_wifi_switch = time.monotonic()
+        self._update_current_ip(target)
         if is_proxy:
             detail = f'Rotated to {target}.' if target else 'Proxy IP rotated.'
             self.emit('PROXY_ROTATED', f'{detail} ({self._retry_stats_summary()}). Continuing search.')
@@ -509,6 +526,8 @@ class Workflow:
         self.unavailable_seen = False
         self.in_retry_loop = False
         self.last_wifi_switch = time.monotonic()
+        if not self.current_ip and self.wifi_switcher is not None and hasattr(self.wifi_switcher, 'current_ip'):
+            self.current_ip = self.wifi_switcher.current_ip() or ''
         if not self.retry_on_no_match:
             return self.find_appointment()
         attempt = 0

@@ -184,6 +184,10 @@ class WifiSwitcher:
         self.device = device
         self.ipv4_timeout = ipv4_timeout
         self.report_ip = report_ip
+        self.last_ip = ''
+
+    def current_ip(self):
+        return self.last_ip
 
     def _ordered_candidates(self, current):
         candidates = [(name, password) for name, password in self.networks if name != current]
@@ -225,6 +229,7 @@ class WifiSwitcher:
                 if self.report_ip:
                     ip = self._lookup_public_ip()
                     if ip:
+                        self.last_ip = ip
                         return f'{target} (IP: {ip})'
                 return target
             except RuntimeError as error:

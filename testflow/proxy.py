@@ -527,6 +527,23 @@ class LocalProxyBridge:
             def log_message(self, format, *args):
                 return
 
+            def do_GET(self):
+                if self.path != '/ip':
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                auth = self.headers.get('Authorization', '')
+                if auth != f'Bearer {bridge.control_token}':
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                payload = json.dumps({'ok': True, 'ip': bridge._last_ip or ''}).encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
             def do_POST(self):
                 if self.path != '/rotate':
                     self.send_response(404)
@@ -539,7 +556,7 @@ class LocalProxyBridge:
                     return
                 try:
                     label = bridge.rotate()
-                    payload = json.dumps({'ok': True, 'label': label}).encode('utf-8')
+                    payload = json.dumps({'ok': True, 'label': label, 'ip': bridge._last_ip or ''}).encode('utf-8')
                     self.send_response(200)
                 except Exception as error:
                     payload = json.dumps({'ok': False, 'error': str(error)}).encode('utf-8')
@@ -588,10 +605,43 @@ class ProxyRotator:
         self.control_url = control_url
         self.control_token = control_token
         self.opener = opener
+        self.last_ip = ''
+
+    @staticmethod
+    def _extract_ip_from_label(label):
+        match = re.search(r'\bIP:\s*([^\s),]+)', label or '')
+        if not match:
+            return ''
+        ip = match.group(1).strip()
+        return '' if ip.lower() in ('lookup', 'unknown', 'none') else ip
+
+    def current_ip(self):
+        if self.last_ip:
+            return self.last_ip
+        if self.bridge is not None and self.bridge._last_ip:
+            self.last_ip = self.bridge._last_ip
+            return self.last_ip
+        if self.control_url:
+            ip_url = self.control_url[:-len('/rotate')] + '/ip' if self.control_url.endswith('/rotate') else ''
+            if ip_url:
+                opener = self.opener or build_opener(ProxyHandler({}))
+                req = Request(ip_url, method='GET', headers={'Authorization': f'Bearer {self.control_token}'})
+                try:
+                    with opener.open(req, timeout=5) as response:
+                        data = json.loads(response.read(8192).decode('utf-8'))
+                        ip = str(data.get('ip') or '').strip()
+                        if ip:
+                            self.last_ip = ip
+                            return ip
+                except Exception:
+                    pass
+        return ''
 
     def switch(self):
         if self.bridge is not None:
-            return self.bridge.rotate()
+            label = self.bridge.rotate()
+            self.last_ip = self.bridge._last_ip or self._extract_ip_from_label(label)
+            return label
         if self.control_url:
             opener = self.opener or build_opener(ProxyHandler({}))
             request = Request(
@@ -604,7 +654,9 @@ class ProxyRotator:
                     data = json.loads(response.read(65536).decode('utf-8'))
                     if not data.get('ok'):
                         raise RuntimeError(data.get('error') or 'Proxy rotation failed.')
-                    return data.get('label') or 'UK proxy'
+                    label = data.get('label') or 'UK proxy'
+                    self.last_ip = str(data.get('ip') or '').strip() or self._extract_ip_from_label(label)
+                    return label
             except HTTPError as error:
                 detail = ''
                 try:
@@ -615,6 +667,7 @@ class ProxyRotator:
             except (URLError, TimeoutError, OSError, ValueError):
                 raise RuntimeError('Could not reach local proxy control endpoint.') from None
         if self.config is not None and self.config.rotate_url:
-            endpoint = trigger_rotate_url(self.config, opener=self.opener)
-            return f'UK proxy ({endpoint})'
+            endpoint, reported_ip = _trigger_rotate_url_with_details(self.config, opener=self.opener)
+            self.last_ip = reported_ip
+            return f'UK proxy ({endpoint}, IP: {reported_ip})' if reported_ip else f'UK proxy ({endpoint})'
         raise RuntimeError('No proxy bridge, control URL, or rotate_url is configured.')

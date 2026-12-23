@@ -590,6 +590,42 @@ def test_proxy_platform_compat_report_ip_and_list_rotate_response():
     assert bridge.current_username() == 'country-GB-session-1'
 
 
+def test_workflow_prints_current_ip_across_proxy_and_search_logs(monkeypatch):
+    cfg = ProxyConfig(host='127.0.0.1', port=8080, session_template='s-{session}', rotate_settle_seconds=0.0)
+    ips = iter(['171.22.105.177', '188.29.10.22'])
+    with LocalProxyBridge(cfg, ip_lookup=lambda _: next(ips)) as bridge:
+        assert bridge.current_public_ip() == '171.22.105.177'
+        rotator = ProxyRotator(control_url=bridge.control_url, control_token=bridge.control_token)
+        assert rotator.current_ip() == '171.22.105.177'
+
+        centres = load_centres(ROOT / 'input/Driving_Test_Centres.xlsx')
+        candidate = load_candidates(ROOT / 'input/Driving_Test_Candidates.xlsx', centres, demo=True)[0]
+        selectors = json.loads((ROOT / 'config/selectors.json').read_text())
+        events = []
+        fake_now = [100.0]
+        monkeypatch.setattr('testflow.automation.time.monotonic', lambda: fake_now[0])
+        wf = Workflow(
+            SimpleNamespace(is_closed=lambda: False),
+            candidate,
+            centres,
+            selectors,
+            lambda s, m: events.append((s, m)),
+            retry_on_no_match=True,
+            wifi_switcher=rotator,
+            wifi_switch_interval=15.0,
+        )
+        wf.current_ip = rotator.current_ip()
+        wf.in_retry_loop = True
+        wf.last_wifi_switch = 100.0
+        fake_now[0] = 120.0
+        assert wf.maybe_switch_wifi() is True
+        assert 'from 171.22.105.177' in events[0][1]
+        assert 'IP: 188.29.10.22' in events[1][1]
+        assert 'Current IP: 188.29.10.22' in events[1][1]
+        assert 'Current IP: 188.29.10.22' in wf._retry_stats_summary()
+
+
+
 
 
 
