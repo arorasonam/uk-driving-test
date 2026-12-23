@@ -589,6 +589,25 @@ def test_proxy_platform_compat_report_ip_and_list_rotate_response():
     assert bridge.ip_lookup is lookup_public_ip
     assert bridge.current_username() == 'country-GB-session-1'
 
+    sim_err, _ = _parse_rotate_response(b'{"status": "ok", "new_ip": "148.252.10.20", "simulated": true}')
+    assert 'SIMULATED' in sim_err
+
+    class SimHeaderHandler(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.recv(4096)
+            self.request.sendall(b'HTTP/1.1 200 Connection Established\r\nX-Proxy-Simulated: true\r\n\r\n')
+
+    sim_srv = socketserver.ThreadingTCPServer(('127.0.0.1', 0), SimHeaderHandler)
+    sim_srv.daemon_threads = True
+    threading.Thread(target=sim_srv.serve_forever, daemon=True).start()
+    try:
+        from testflow.proxy import verify_proxy_connection
+        with pytest.raises(RuntimeError, match='SIMULATED'):
+            verify_proxy_connection(ProxyConfig(host='127.0.0.1', port=sim_srv.server_address[1]), timeout=2.0)
+    finally:
+        sim_srv.shutdown()
+        sim_srv.server_close()
+
 
 def test_workflow_prints_current_ip_across_proxy_and_search_logs(monkeypatch):
     cfg = ProxyConfig(host='127.0.0.1', port=8080, session_template='s-{session}', rotate_settle_seconds=0.0)

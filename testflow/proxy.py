@@ -127,7 +127,9 @@ def verify_proxy_connection(config: ProxyConfig, timeout=6.0, target_host='drive
         if config.protocol == 'socks5':
             sock = _socks5_connect(config.host, config.port, target_host, 443, username, config.password.get_secret_value(), timeout=timeout)
         else:
-            sock, _ = _http_upstream_connect(config, username, target_host, 443, timeout=timeout)
+            sock, _, head = _http_upstream_connect_with_head(config, username, target_host, 443, timeout=timeout)
+            if b'x-proxy-simulated: true' in head.lower():
+                raise RuntimeError('Proxy node is SIMULATED (does not change your real external IP). Configure a real UK upstream/mobile node instead.')
     except socket.gaierror:
         raise RuntimeError(f'Cannot resolve proxy host {config.host} (check Mac DNS or use the proxy server numeric IP).') from None
     except (OSError, ValueError, ConnectionError) as error:
@@ -155,6 +157,8 @@ def _parse_rotate_response(body):
         return '', ''
     status = str(data.get('status', '')).strip().lower()
     err = data.get('error')
+    if data.get('simulated') is True:
+        return 'Proxy node is SIMULATED (no real IP change). Configure a real UK upstream/mobile node.', ''
     if status in ('err', 'error', 'fail', 'failed') or data.get('ok') is False or data.get('success') is False or err:
         detail = data.get('message') or err or status or 'rotate rejected'
         detail = re.sub(r'\?[^\s\'"]*', '?...', str(detail).strip())[:120]
@@ -271,7 +275,7 @@ def _socks5_connect(proxy_host, proxy_port, target_host, target_port, username, 
         raise
 
 
-def _http_upstream_connect(config, username, target_host, target_port, timeout=30.0):
+def _http_upstream_connect_with_head(config, username, target_host, target_port, timeout=30.0):
     sock = socket.create_connection((config.host, config.port), timeout=timeout)
     try:
         if config.protocol == 'https':
@@ -291,10 +295,15 @@ def _http_upstream_connect(config, username, target_host, target_port, timeout=3
         parts = status_line.split(' ', 2)
         if len(parts) < 2 or not parts[1].startswith('200'):
             raise ConnectionError(f'Upstream proxy rejected CONNECT ({status_line})')
-        return sock, rest
+        return sock, rest, head
     except Exception:
         sock.close()
         raise
+
+
+def _http_upstream_connect(config, username, target_host, target_port, timeout=30.0):
+    sock, rest, _ = _http_upstream_connect_with_head(config, username, target_host, target_port, timeout=timeout)
+    return sock, rest
 
 
 class _ThreadingTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
@@ -396,7 +405,10 @@ class LocalProxyBridge:
             details.append(endpoint)
         if not details:
             raise RuntimeError('Proxy config has neither rotate_url nor session_template configured.')
-        ip = reported_ip or self.current_public_ip()
+        if self.config.report_ip is True:
+            ip = self.current_public_ip() or reported_ip
+        else:
+            ip = reported_ip or self.current_public_ip()
         if ip:
             self._last_ip = ip
             if prev_ip and ip != prev_ip:
