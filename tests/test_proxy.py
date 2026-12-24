@@ -678,6 +678,44 @@ def test_return_to_centre_search_timeout_reports_session_expired():
     assert exc_info.value.status == 'SESSION_EXPIRED'
 
 
+def test_workflow_counts_unchanged_proxy_ip_as_rotate_failure(monkeypatch):
+    cfg = ProxyConfig(host='127.0.0.1', port=8080, session_template='s-{session}', rotate_settle_seconds=0.0)
+    with LocalProxyBridge(cfg, ip_lookup=lambda _: '193.164.20.223') as bridge:
+        rotator = ProxyRotator(control_url=bridge.control_url, control_token=bridge.control_token)
+        centres = load_centres(ROOT / 'input/Driving_Test_Centres.xlsx')
+        candidate = load_candidates(ROOT / 'input/Driving_Test_Candidates.xlsx', centres, demo=True)[0]
+        selectors = json.loads((ROOT / 'config/selectors.json').read_text())
+        events = []
+        fake_now = [100.0]
+        monkeypatch.setattr('testflow.automation.time.monotonic', lambda: fake_now[0])
+        wf = Workflow(
+            SimpleNamespace(is_closed=lambda: False),
+            candidate,
+            centres,
+            selectors,
+            lambda s, m: events.append((s, m)),
+            retry_on_no_match=True,
+            wifi_switcher=rotator,
+            wifi_switch_interval=15.0,
+        )
+        wf.current_ip = rotator.current_ip()
+        wf.in_retry_loop = True
+        wf.last_wifi_switch = 100.0
+        wf.requests_on_current_ip = 9
+        fake_now[0] = 120.0
+
+        assert wf.maybe_switch_wifi() is False
+        assert wf.switch_attempts == 1
+        assert wf.switch_successes == 0
+        assert wf.switch_failures == 1
+        assert wf.same_ip_switches == 1
+        assert wf.requests_on_current_ip == 9
+        assert events[1][0] == 'PROXY_ROTATE_FAILED'
+        assert 'SAME IP (193.164.20.223)' in events[1][1]
+        assert 'Switches worked: 0/1' in events[1][1]
+
+
+
 
 
 

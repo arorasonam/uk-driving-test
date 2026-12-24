@@ -63,6 +63,7 @@ class Workflow:
         self.switch_attempts = 0
         self.switch_successes = 0
         self.switch_failures = 0
+        self.same_ip_switches = 0
         self.requests_on_current_ip = 0
         self.last_proxy_request_at = None
         self.current_ip = ''
@@ -472,11 +473,32 @@ class Workflow:
                     f'{error} (Switches worked: {self.switch_successes}/{self.switch_attempts}, failed: {self.switch_failures}).',
                 )
                 return False
+        prev_ip = self.current_ip
+        same_ip = bool(target and 'same ip as previous' in str(target).lower())
+        self.last_wifi_switch = time.monotonic()
+        self._update_current_ip(target)
+        if not same_ip and prev_ip and self.current_ip and self.current_ip == prev_ip:
+            same_ip = True
+        if same_ip:
+            self.switch_failures += 1
+            self.same_ip_switches += 1
+            ip_label = self.current_ip or 'unknown'
+            if is_proxy:
+                self.emit(
+                    'PROXY_ROTATE_FAILED',
+                    f'Proxy rotation returned SAME IP ({ip_label}); IP did not change. '
+                    f'({self._retry_stats_summary()}, failed: {self.switch_failures}).',
+                )
+            else:
+                self.emit(
+                    'WIFI_SWITCH_UNCONFIRMED',
+                    f'Wi-Fi switch stayed on SAME IP ({ip_label}). '
+                    f'({self._retry_stats_summary()}, failed: {self.switch_failures}).',
+                )
+            return False
         self.switch_successes += 1
         self.requests_on_current_ip = 0
         self.last_proxy_request_at = None
-        self.last_wifi_switch = time.monotonic()
-        self._update_current_ip(target)
         if is_proxy:
             detail = f'Rotated to {target}.' if target else 'Proxy IP rotated.'
             self.emit('PROXY_ROTATED', f'{detail} ({self._retry_stats_summary()}). Continuing search.')
