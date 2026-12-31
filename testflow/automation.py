@@ -577,7 +577,7 @@ class Workflow:
                 choices.append((centre, link.evaluate('(a)=>a.href')))
             results_url = self.page.url
             yield count, choices
-            if not skip_unavailable and all(key in seen for key in keys):
+            if all(key in seen for key in keys) and (not skip_unavailable or len(pages) >= 2):
                 return
             # Calendar inspection may have left the results page. Reopen the
             # observed results URL, never construct a session/execution URL.
@@ -889,6 +889,8 @@ class Workflow:
                     self.page.wait_for_timeout(250)
                 if found and c.selection_policy == 'centre_first':
                     return matches()
+            if not found and prefer_advertised:
+                inspect_slots()
             # All earlier days in this displayed month have been inspected.
             # Later months cannot improve this centre's earliest matching slot.
             if found:

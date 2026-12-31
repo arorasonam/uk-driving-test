@@ -678,4 +678,91 @@ def test_sheets_request_resets_stale_session_and_retries_after_network_switch(mo
     assert len(closed) == 2
 
 
+def test_stops_show_more_early_once_all_approved_centres_seen_and_picks_fresh_date(retry_env):
+    context, page, url, workflow, events = make_workflow(
+        retry_env,
+        retry_on_no_match=True,
+        show_more_retries=1,
+        max_find_centre_retries=2,
+        retry_delay=0.0,
+    )
+    try:
+        workflow.candidate = Candidate.model_validate({
+            **workflow.candidate.model_dump(),
+            'preferred_centre_id': 'gb-brentwood-london',
+            'additional_centre_ids': [],
+            'search_location': 'CM15',
+            'date_from': '2027-01-01',
+            'date_to': '2027-05-31',
+            'time_from': '00:00',
+            'time_to': '23:59:59',
+            'allowed_weekdays': '',
+        })
+        workflow.centres = {'gb-brentwood-london': workflow.centres['gb-brentwood-london']}
+
+        search_count = 0
+        more_count = 0
+        epoch = int(datetime(2027, 1, 2, 7, 10, tzinfo=ZoneInfo('Europe/London')).timestamp() * 1000)
+
+        context.route('**/centres-search.html', lambda route: route.fulfill(content_type='text/html', body=search_form_html()))
+
+        def handle_nearby(route):
+            nonlocal search_count
+            search_count += 1
+            href = '/brentwood-cal-empty.html' if search_count <= 2 else '/brentwood-cal-open.html'
+            body = results_html(
+                f'<a class="test-centre-details-link" id="centre-name-100" href="{href}">'
+                '<h4>Brentwood (London) – available tests around 02/01/2027</h4></a>',
+                more=True,
+                include_form=False,
+            )
+            route.fulfill(content_type='text/html', body=body)
+
+        def handle_more(route):
+            nonlocal more_count
+            more_count += 1
+            # Every Show more click appends an unrelated centre while keeping Brentwood at the top.
+            body = results_html(
+                '<a class="test-centre-details-link" id="centre-name-100" href="/brentwood-cal-open.html">'
+                '<h4>Brentwood (London) – available tests around 02/01/2027</h4></a>'
+                f'<a class="test-centre-details-link" id="centre-name-{900 + more_count}" href="#">'
+                f'<h4>Faraway Centre {more_count} – No tests found on any date</h4></a>',
+                more=True,
+                include_form=False,
+            )
+            route.fulfill(content_type='text/html', body=body)
+
+        context.route('**/centres-nearby.html*', handle_nearby)
+        context.route('**/centres-more.html*', handle_more)
+        context.route('**/brentwood-cal-empty.html', lambda route: route.fulfill(
+            content_type='text/html',
+            body='<h1>Test centre - Brentwood (London)</h1><a id="change-test-centre" href="/centres-search.html">Change</a>'
+                 '<section class="warning-summary">We have searched all dates in this test centre.</section>',
+        ))
+        context.route('**/brentwood-cal-open.html', lambda route: route.fulfill(
+            content_type='text/html',
+            body=(
+                '<h1>Test date / time Brentwood (London)</h1>'
+                '<div class="BookingCalendar">'
+                '<span class="BookingCalendar-currentMonth">January</span>'
+                '<span class="BookingCalendar-currentYear">2027</span>'
+                '<table><tbody><tr>'
+                '<td class="BookingCalendar-date--bookable"><a class="BookingCalendar-dateLink" data-date="2027-01-02" href="#">2</a></td>'
+                '</tr></tbody></table></div>'
+                f'<label><input type="radio" name="slotTime" value="{epoch}"></label>'
+            ),
+        ))
+
+        page.goto(url + '/centres-search.html')
+        best = workflow.find_appointment_with_retries()
+        assert best['centre'].centre_id == 'gb-brentwood-london'
+        assert best['date_link'] == '2027-01-02'
+        # Stops after 1 Show more advance per pass instead of paginating endlessly across faraway centres.
+        assert more_count == 1
+        assert search_count == 3
+    finally:
+        context.close()
+
+
+
 
